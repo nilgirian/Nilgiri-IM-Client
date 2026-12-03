@@ -85,8 +85,9 @@ private func clearDeliveredNotificationsAndBadge(_ session: IMSession) {
 /// White cover over the root for about three seconds, then a short fade.
 /// Display name, version, and build are read from the generated Info.plist.
 /// The app credit and the world credit sit between those two lines, lowered
-/// by about an eighth of the screen. The knight and dice sit on the bottom,
-/// scaled to fit in the space under the credits, on the same white.
+/// by about an eighth of the screen. The guidebook link is the last line of
+/// that text. The knight and dice sit on the bottom, scaled to fit in the
+/// space under the credits, on the same white.
 /// Black on white stays the same in light and dark mode.
 private struct LaunchSplash: View {
     @StateObject private var matrixMode = MatrixMode.shared
@@ -113,6 +114,12 @@ private struct LaunchSplash: View {
                         }
                         Text(versionLine)
                             .font(.subheadline)
+                        Link(destination: Self.guidebookURL) {
+                            Text("Nilgiri IM Client Guidebook")
+                                .font(.subheadline)
+                                .foregroundStyle(MatrixShade.display(Color.black, enabled: matrixMode.enabled))
+                        }
+                        .buttonStyle(.plain)
                     }
                     .foregroundStyle(MatrixShade.display(Color.black, enabled: matrixMode.enabled))
                     .multilineTextAlignment(.center)
@@ -143,6 +150,9 @@ private struct LaunchSplash: View {
     private var appName: String {
         bundleString("CFBundleDisplayName")
     }
+
+    /// Client guidebook. A literal, so the splash always has the line.
+    private static let guidebookURL = URL(string: "https://nilgiri.net/nilgiri/im_client")!
 
     /// "Version <CFBundleShortVersionString> (build <CFBundleVersion>)".
     private var versionLine: String {
