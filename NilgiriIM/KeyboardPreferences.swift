@@ -570,10 +570,9 @@ struct KeyboardSettingsDrawer: View {
         .shadow(color: .black.opacity(0.45), radius: 14, x: 8, y: 0)
     }
 
-    /// One sentence. "Report issues" is the link, to the same page as before.
-    /// The rest is plain text, and the quotes are curly.
+    /// "Report issues" is the link, to the same page as before.
     private var reportIssuesLine: some View {
-        (Text(reportIssuesLink) + Text(" or take a screenshot and “Share Beta Feedback”"))
+        Text(reportIssuesLink)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
