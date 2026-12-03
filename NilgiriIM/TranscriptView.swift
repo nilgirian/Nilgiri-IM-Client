@@ -4452,8 +4452,9 @@ private struct ActionPanel: View {
 /// Hot buttons, stacked above the command bar in list order. Every entry is
 /// drawn, including one whose icon is empty. The glyph is a bold monospaced
 /// face, at most two characters, and it stays the white (or Matrix ink) it
-/// already was. A white plate is the bar frost plus `Chrome.hotButtonPlate`,
-/// and a tap lights it the same way a compass letter does: the shared flash,
+/// already was. A white plate is `Chrome.hotButtonBarBackground` plus
+/// `Chrome.hotButtonFill`, a quarter under the bar frost and the compass
+/// wash. A tap lights it the same way a compass letter does: the shared flash,
 /// white for a quarter second. Any other colour tints that plate and that
 /// flash. A hidden label, or an empty icon, leaves the plate and the light
 /// in place. Spacing shrinks before the plate does, so six fit in the log
@@ -4537,8 +4538,8 @@ private struct HotButtonStack: View {
         .accessibilityLabel(spoken.isEmpty ? "Hot button" : spoken)
     }
 
-    /// Glyph stays white. A white plate is the shared chrome; any other
-    /// colour tints the resting plate and the press flash.
+    /// Glyph stays white. A white plate is the lighter hot-button wash; any
+    /// other colour tints the resting plate and the press flash.
     private func stackedFace(
         _ button: HotButton,
         lit: Bool,
@@ -4561,7 +4562,7 @@ private struct HotButtonStack: View {
                     .padding(3)
             }
             .background(plate, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .background(Chrome.barBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .background(Chrome.hotButtonBarBackground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
     }
 

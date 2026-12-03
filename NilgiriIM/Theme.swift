@@ -8,15 +8,29 @@ enum Chrome {
 
     static let barBackground = AnyShapeStyle(Material.ultraThin.opacity(barOpacity))
 
-    /// White laid over that frost on a play-screen hot button (a compass
-    /// letter and an action plate). 0.20 is a fifth lighter than the bare
-    /// frost, short of a wash. Both buttons use this one resting fill.
+    /// Frost behind a play-screen action plate (a hot button from the list).
+    /// 0.375 is a quarter under `barOpacity`, so the log shows through a
+    /// little more. The name bar and the command bar stay at `barOpacity`.
+    static let hotButtonBarOpacity = 0.375
+
+    static let hotButtonBarBackground = AnyShapeStyle(Material.ultraThin.opacity(hotButtonBarOpacity))
+
+    /// White laid over the bar frost on a compass letter. 0.20 is a fifth
+    /// lighter than the bare frost, short of a wash. A play-screen hot
+    /// button uses `hotButtonFill` instead, a quarter under this.
     static let hotButtonPlateLighten = 0.20
 
     static let hotButtonPlate = Color.white.opacity(hotButtonPlateLighten)
 
-    /// Press light. White at 0.42 still sits well above the 0.20 rest, so a
-    /// tap reads as a flash rather than another shade of the plate.
+    /// White wash on a play-screen hot button. 0.15 is a quarter under the
+    /// compass plate (`hotButtonPlateLighten`). Compass letters keep 0.20.
+    static let hotButtonFillOpacity = 0.15
+
+    static let hotButtonFill = Color.white.opacity(hotButtonFillOpacity)
+
+    /// Press light. White at 0.42 still sits well above the 0.20 compass rest
+    /// and the 0.15 hot-button rest, so a tap reads as a flash rather than
+    /// another shade of the plate.
     static let hotButtonFlashOpacity = 0.42
 
     static let hotButtonFlash = Color.white.opacity(hotButtonFlashOpacity)

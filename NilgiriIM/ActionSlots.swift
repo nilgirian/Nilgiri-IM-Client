@@ -56,10 +56,12 @@ enum ShortcutColor: String, CaseIterable, Equatable {
         return uiColor.withAlphaComponent(0.55)
     }
 
-    /// Play-screen plate. White is the shared compass wash.
+    /// Play-screen plate. White is `Chrome.hotButtonFill` (0.15), a quarter
+    /// under the compass wash. A coloured plate is 0.41, a quarter under the
+    /// 0.55 menu wash (0.55 × 0.75 is 0.4125). The press flash is unchanged.
     var playPlate: Color {
-        if self == .white { return Chrome.hotButtonPlate }
-        return label.opacity(0.55)
+        if self == .white { return Chrome.hotButtonFill }
+        return label.opacity(0.41)
     }
 
     /// Press flash. White is the shared flash, so a white button still
