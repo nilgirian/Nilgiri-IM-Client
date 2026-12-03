@@ -86,9 +86,9 @@ private func clearDeliveredNotificationsAndBadge(_ session: IMSession) {
 /// Display name, version, and build are read from the generated Info.plist.
 /// The app credit and the world credit sit between those two lines, lowered
 /// by about an eighth of the screen. The guidebook link is the last line of
-/// that text. The knight and dice sit on the bottom, scaled to fit in the
-/// space under the credits, on the same white.
-/// Black on white stays the same in light and dark mode.
+/// that text, underlined in visited-link purple. The knight and dice sit on
+/// the bottom, scaled to fit in the space under the credits, on the same white.
+/// The credits stay black on white in light and dark mode.
 private struct LaunchSplash: View {
     @StateObject private var matrixMode = MatrixMode.shared
 
@@ -115,9 +115,11 @@ private struct LaunchSplash: View {
                         Text(versionLine)
                             .font(.subheadline)
                         Link(destination: Self.guidebookURL) {
+                            let ink = MatrixShade.display(Self.guidebookInk, enabled: matrixMode.enabled)
                             Text("Nilgiri IM Client Guidebook")
                                 .font(.subheadline)
-                                .foregroundStyle(MatrixShade.display(Color.black, enabled: matrixMode.enabled))
+                                .foregroundStyle(ink)
+                                .underline(true, color: ink)
                         }
                         .buttonStyle(.plain)
                     }
@@ -153,6 +155,10 @@ private struct LaunchSplash: View {
 
     /// Client guidebook. A literal, so the splash always has the line.
     private static let guidebookURL = URL(string: "https://nilgiri.net/nilgiri/im_client")!
+
+    /// Visited-link purple (#551A8B). The splash is white in both appearances,
+    /// so this fixed purple stays dark on it. `Color.purple` lightens in dark mode.
+    private static let guidebookInk = Color(red: 85.0 / 255.0, green: 26.0 / 255.0, blue: 139.0 / 255.0)
 
     /// "Version <CFBundleShortVersionString> (build <CFBundleVersion>)".
     private var versionLine: String {
