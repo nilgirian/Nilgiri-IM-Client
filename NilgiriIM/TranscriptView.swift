@@ -221,9 +221,9 @@ private final class ColourCarryCache {
             index += 1
         }
 
-        // A deleted prefix (the 4000-line cap) leaves a suffix whose ids are
-        // already cached. Keep those end states; they already include the
-        // colour of the lines that fell off.
+        // A deleted prefix (the cap, dropped a chunk at a time) leaves a suffix
+        // whose ids are already cached. Keep those end states; they already
+        // include the colour of the lines that fell off.
         if index < lines.count,
            let pos = indexByID[lines[index].id], pos >= index,
            old[pos].signature == signature(lines[index]) {
@@ -295,9 +295,13 @@ private struct TranscriptEdit {
 
 /// One attributed transcript. A scroll frame that does not change the lines,
 /// the font, or portrait-vs-landscape does not rebuild it. Appending lines
-/// keeps the prefix. A portrait flip restyles the whole log once.
+/// keeps the prefix and does not copy the whole attributed string. A portrait
+/// flip restyles the whole log once.
 private final class TranscriptDocumentStore {
     private(set) var attributed = NSAttributedString()
+    /// False after a partial edit. The full snapshot is taken only when a
+    /// caller needs the whole document, not on every appended line.
+    private var attributedCurrent = true
     private(set) var markers: [DocMarker] = []
 
     private var fontSize: CGFloat = -1
@@ -359,17 +363,27 @@ private final class TranscriptDocumentStore {
             || self.enlargeCommunication != enlargeCommunication
             || self.communicationColumns != columns
             || self.matrix != matrix
-        let signatures = lines.map(signature)
-        let lineIDs = lines.map(\.id)
+        let signatures: [Int]
+        let lineIDs: [String]
         var index = 0
-        if styleChanged == false {
-            let prefix = min(ids.count, lines.count)
-            while index < prefix, ids[index] == lineIDs[index], sigs[index] == signatures[index] {
-                index += 1
-            }
-            if index == lines.count, index == ids.count {
-                held = lines
-                return nil
+        if styleChanged == false, let extended = appendedSuffix(of: lines) {
+            // The stored rows are unchanged and only the tail is new.
+            // Rehashing the prefix is the full-array walk this skips.
+            signatures = extended.signatures
+            lineIDs = extended.lineIDs
+            index = ids.count
+        } else {
+            signatures = lines.map(signature)
+            lineIDs = lines.map(\.id)
+            if styleChanged == false {
+                let prefix = min(ids.count, lines.count)
+                while index < prefix, ids[index] == lineIDs[index], sigs[index] == signatures[index] {
+                    index += 1
+                }
+                if index == lines.count, index == ids.count {
+                    held = lines
+                    return nil
+                }
             }
         }
         let cut: Int
@@ -395,11 +409,46 @@ private final class TranscriptDocumentStore {
         held = lines
         let text: NSAttributedString
         if cut <= 0 || cut >= working.length {
-            text = cut <= 0 ? attributed : NSAttributedString()
+            // A full replace is the edit itself, so the copy is the text the
+            // view installs. An empty tail does not need that copy.
+            text = cut <= 0 ? attributedDocument() : NSAttributedString()
         } else {
             text = working.attributedSubstring(from: NSRange(location: cut, length: working.length - cut))
         }
         return TranscriptEdit(replaceFrom: max(0, cut), text: text)
+    }
+
+    /// Prefix identical to the rows already drawn, with at least one line after it.
+    /// Nil when a row was edited, inserted, or trimmed off the front: the caller
+    /// hashes every line and finds the new suffix itself. Line text is compared,
+    /// not rewritten.
+    private func appendedSuffix(of lines: [LineDTO]) -> (signatures: [Int], lineIDs: [String])? {
+        let stored = ids.count
+        guard stored > 0, held.count == stored, lines.count > stored else { return nil }
+        for offset in 0..<stored where lines[offset] != held[offset] {
+            return nil
+        }
+        var signatures = sigs
+        var lineIDs = ids
+        signatures.reserveCapacity(lines.count)
+        lineIDs.reserveCapacity(lines.count)
+        for offset in stored..<lines.count {
+            signatures.append(signature(lines[offset]))
+            lineIDs.append(lines[offset].id)
+        }
+        return (signatures, lineIDs)
+    }
+
+    /// The whole document. A suffix edit leaves this stale so the append path
+    /// does not copy every glyph it just kept.
+    func attributedDocument() -> NSAttributedString {
+        if attributedCurrent {
+            return attributed
+        }
+        let snapshot = NSAttributedString(attributedString: working)
+        attributed = snapshot
+        attributedCurrent = true
+        return snapshot
     }
 
     /// The next update writes the whole document. Line ids are server seqs,
@@ -417,6 +466,7 @@ private final class TranscriptDocumentStore {
         sigs = []
         working = NSMutableAttributedString()
         held = []
+        attributedCurrent = true
         needsJoiner = false
         lastWasSeparator = false
         lastMudFontSize = 0
@@ -449,6 +499,7 @@ private final class TranscriptDocumentStore {
         signatures: [Int],
         lineIDs: [String]
     ) {
+        attributedCurrent = false
         self.fontSize = fontSize
         self.slotWidth = width
         self.communicationColumns = communicationColumns
@@ -481,7 +532,6 @@ private final class TranscriptDocumentStore {
                 sigs.append(signatures[cursor])
             }
         }
-        attributed = NSAttributedString(attributedString: working)
     }
 
     private func append(_ line: LineDTO, fontSize: CGFloat, carry: ColourCarryCache) {
@@ -1997,7 +2047,7 @@ private struct TranscriptLog: UIViewRepresentable {
             if cut <= 0 {
                 storage.setAttributedString(edit.text)
             } else if cut > storage.length {
-                storage.setAttributedString(store.attributed)
+                storage.setAttributedString(store.attributedDocument())
             } else {
                 let tail = NSRange(location: cut, length: storage.length - cut)
                 storage.replaceCharacters(in: tail, with: edit.text)
