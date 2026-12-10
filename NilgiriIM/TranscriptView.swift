@@ -3083,6 +3083,8 @@ struct TranscriptView: View {
     @State private var actionSlotsOpenRequest = false
     /// The right card has settled open. The command keyboard stays down until it closes.
     @State private var actionSlotsOpen = false
+    /// The quick-reference card is up. The command field yields until it closes.
+    @State private var quickReferenceOpen = false
     /// Global frame of the log between the bars. The right-edge strip reads it.
     @State private var logGlobalFrame: CGRect = .zero
     /// Launch cover. Starts up so the first frame cannot focus the command
@@ -3181,6 +3183,11 @@ struct TranscriptView: View {
                     }
                     .overlay(alignment: .bottomTrailing) {
                         skillActionButtons
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if quickReferenceButtonShown {
+                            quickReferenceButton
+                        }
                     }
                     .clipped()
                     Group {
@@ -3283,6 +3290,11 @@ struct TranscriptView: View {
                         .ignoresSafeArea()
                 }
             }
+            .overlay {
+                if quickReferenceOpen {
+                    QuickReferenceCard(onClose: { quickReferenceOpen = false })
+                }
+            }
             .background {
                 WindowPortraitProbe { portrait in
                     orientationChanged(toPortrait: portrait)
@@ -3358,6 +3370,13 @@ struct TranscriptView: View {
             }
             .onChange(of: playScreenCoverPresented) { _, presented in
                 if presented {
+                    yieldCommandKeyboardForCover()
+                } else {
+                    restoreCommandKeyboardAfterCover()
+                }
+            }
+            .onChange(of: quickReferenceOpen) { _, open in
+                if open {
                     yieldCommandKeyboardForCover()
                 } else {
                     restoreCommandKeyboardAfterCover()
@@ -3678,10 +3697,11 @@ struct TranscriptView: View {
         }
     }
 
-    /// Launch cover, a side card, or a sheet over the play screen. The command
-    /// field must not take first responder until those are clear.
+    /// Launch cover, a side card, the quick-reference card, or a sheet over
+    /// the play screen. The command field must not take first responder
+    /// until those are clear.
     private var commandKeyboardPaused: Bool {
-        launchSplashUp || keyboardSettingsOpen || actionSlotsOpen || playScreenCoverPresented
+        launchSplashUp || keyboardSettingsOpen || actionSlotsOpen || playScreenCoverPresented || quickReferenceOpen
     }
 
     /// Character picker, or the login and create cover. Both sit on top of the
@@ -3926,6 +3946,50 @@ struct TranscriptView: View {
         }
     }
 
+    /// On while the log is the screen in front and the left-menu switch is on.
+    /// A missing key leaves the button showing. The launch cover, the character
+    /// sheet, and the login cover sit on top of the log, so the button waits.
+    private var quickReferenceButtonShown: Bool {
+        keyboardPrefs.showQuickReference
+            && launchSplashUp == false
+            && quickReferenceOpen == false
+            && playScreenCoverPresented == false
+    }
+
+    /// Just under the name bar, on the log. The clear spacers take no taps:
+    /// the top one keeps the control off the HMV line, and the trailing one
+    /// stays out of the right-edge swipe strip. That strip reaches at most
+    /// 24 points into the safe area.
+    private var quickReferenceButton: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            Color.clear
+                .frame(width: 1, height: 6)
+                .allowsHitTesting(false)
+            HStack(spacing: 0) {
+                Button {
+                    quickReferenceOpen = true
+                } label: {
+                    Text("QUICK REFERENCE")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color(white: 0.92).matrix)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            Color(white: 0.30).matrix,
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Quick reference")
+                Color.clear
+                    .frame(width: 32, height: 1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
     private var newLinesButton: some View {
         Button {
             showNewLines = false
@@ -3973,7 +4037,7 @@ struct TranscriptView: View {
                     ),
                     placeholder: commandPlaceholder,
                     matrix: matrixMode.enabled,
-                    suspendKeep: playScreenCoverPresented,
+                    suspendKeep: playScreenCoverPresented || quickReferenceOpen,
                     onSubmit: { Task { await sendCommand() } }
                 )
                     .onAppear {

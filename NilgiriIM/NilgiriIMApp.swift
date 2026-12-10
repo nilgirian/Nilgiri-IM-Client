@@ -259,3 +259,223 @@ struct RootView: View {
         }
     }
 }
+
+/// Full-screen quick-reference card. The picture is fitted on black.
+/// Pinch scales it up to five times that fit, and a drag pans while it is
+/// zoomed. A tap on either guide line opens that page. Any other tap closes
+/// the card when the picture is still at the fit scale.
+struct QuickReferenceCard: View {
+    var onClose: () -> Void
+
+    var body: some View {
+        QuickReferenceZoom(onClose: onClose)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .ignoresSafeArea()
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityLabel("Quick reference")
+            .accessibilityHint("Pinch to zoom. Tap to close.")
+            .accessibilityAction(named: Text("Close")) {
+                onClose()
+            }
+            .accessibilityAction(named: Text("Ultimate Beginner's Guide to playing DikuMUD")) {
+                UIApplication.shared.open(QuickReferenceLinks.beginner)
+            }
+            .accessibilityAction(named: Text("Strategy for Newbies Guide")) {
+                UIApplication.shared.open(QuickReferenceLinks.strategy)
+            }
+    }
+}
+
+/// Purple guide phrases on the quick-reference image, in normalised image
+/// coordinates (top-left origin). Measured on the 3200×1920 asset:
+/// beginner glyphs x 0.4869-0.6781, y 0.8792-0.8938;
+/// strategy glyphs x 0.5419-0.6550, y 0.9000-0.9146.
+/// Each rect is padded about 12px on the left, 32px on the right, and 48px
+/// into the white margin above the first line and below the second. The two
+/// rects meet in the gap between the lines, so a tap lands on one of them.
+private enum QuickReferenceLinks {
+    static let beginner = URL(string: "https://nilgiri.net/nilgiri/ultimate-beginners-guide")!
+    static let strategy = URL(string: "https://nilgiri.net/nilgiri/newbie-strategy")!
+
+    private static let areas: [(url: URL, rect: CGRect)] = [
+        (beginner, CGRect(x: 0.483, y: 0.854, width: 0.205, height: 0.043)),
+        (strategy, CGRect(x: 0.538, y: 0.897, width: 0.127, height: 0.043)),
+    ]
+
+    static func url(atX x: CGFloat, y: CGFloat) -> URL? {
+        let point = CGPoint(x: x, y: y)
+        for area in areas where area.rect.contains(point) {
+            return area.url
+        }
+        return nil
+    }
+}
+
+private struct QuickReferenceZoom: UIViewRepresentable {
+    var onClose: () -> Void
+
+    func makeUIView(context: Context) -> QuickReferenceCanvas {
+        let canvas = QuickReferenceCanvas()
+        canvas.onClose = onClose
+        return canvas
+    }
+
+    func updateUIView(_ canvas: QuickReferenceCanvas, context: Context) {
+        canvas.onClose = onClose
+    }
+}
+
+/// Hosts the fitted image. The scroll view is the safe area; the canvas
+/// behind it is the black full-screen margin. Zoom scale 1 is the fit, and
+/// 5 is the maximum.
+private final class QuickReferenceCanvas: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    var onClose: () -> Void = {}
+
+    private let scrollView = UIScrollView()
+    private let imageView = UIImageView()
+    private var applying = false
+    private var centering = false
+    private var lastFitSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .black
+        isMultipleTouchEnabled = true
+        scrollView.backgroundColor = .black
+        scrollView.delegate = self
+        scrollView.bouncesZoom = true
+        scrollView.bounces = false
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.decelerationRate = .fast
+        scrollView.accessibilityElementsHidden = true
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 5
+        imageView.contentMode = .scaleToFill
+        imageView.isUserInteractionEnabled = false
+        imageView.isAccessibilityElement = false
+        imageView.image = UIImage(named: "QuickReference")
+        scrollView.addSubview(imageView)
+        addSubview(scrollView)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+        tap.cancelsTouchesInView = false
+        scrollView.addGestureRecognizer(tap)
+
+        let margin = UITapGestureRecognizer(target: self, action: #selector(marginTapped))
+        margin.delegate = self
+        addGestureRecognizer(margin)
+
+        isAccessibilityElement = false
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard applying == false else { return }
+        applying = true
+        let fittedFrame = bounds.inset(by: safeAreaInsets)
+        if fittedFrame.width > 1, fittedFrame.height > 1 {
+            scrollView.frame = fittedFrame
+            applyFitIfNeeded()
+        }
+        applying = false
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    func viewForZooming(in _: UIScrollView) -> UIView? {
+        imageView.image == nil ? nil : imageView
+    }
+
+    func scrollViewDidZoom(_: UIScrollView) {
+        centerImage()
+    }
+
+    func gestureRecognizer(_: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        scrollView.frame.contains(touch.location(in: self)) == false
+    }
+
+    /// A point in the image view's bounds is a normalised image coordinate
+    /// at every zoom, because the bounds stay at the fitted size and the
+    /// scroll view's transform scales them.
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        let point = gesture.location(in: imageView)
+        let size = imageView.bounds.size
+        if size.width > 1, size.height > 1,
+           point.x >= 0, point.y >= 0, point.x <= size.width, point.y <= size.height {
+            let nx = point.x / size.width
+            let ny = point.y / size.height
+            if let url = QuickReferenceLinks.url(atX: nx, y: ny) {
+                UIApplication.shared.open(url)
+                return
+            }
+        }
+        guard zoomedIn == false else { return }
+        onClose()
+    }
+
+    @objc private func marginTapped() {
+        guard zoomedIn == false else { return }
+        onClose()
+    }
+
+    private var zoomedIn: Bool {
+        scrollView.zoomScale > 1.05
+    }
+
+    private func applyFitIfNeeded() {
+        guard let image = imageView.image else { return }
+        let size = scrollView.bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        guard size != lastFitSize else { return }
+        let scale = min(size.width / image.size.width, size.height / image.size.height)
+        guard scale > 0, scale.isFinite else { return }
+        var fitted = CGSize(width: floor(image.size.width * scale), height: floor(image.size.height * scale))
+        fitted.width = min(fitted.width, size.width)
+        fitted.height = min(fitted.height, size.height)
+        let ratio = lastFitSize == .zero ? 1 : min(5, max(1, scrollView.zoomScale))
+        lastFitSize = size
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 5
+        scrollView.setZoomScale(1, animated: false)
+        scrollView.contentOffset = .zero
+        imageView.frame = CGRect(origin: .zero, size: fitted)
+        scrollView.contentSize = fitted
+        if ratio > 1.05 {
+            scrollView.setZoomScale(ratio, animated: false)
+        }
+        centerImage()
+    }
+
+    /// A dimension smaller than the scroll view moves to the middle, so the
+    /// fitted picture sits in the black. `center` leaves the zoom transform
+    /// alone. A dimension larger than the scroll view stays put for panning.
+    private func centerImage() {
+        guard centering == false else { return }
+        centering = true
+        defer { centering = false }
+        let boundsSize = scrollView.bounds.size
+        let contentSize = scrollView.contentSize
+        guard boundsSize.width > 1, boundsSize.height > 1 else { return }
+        guard contentSize.width > 1, contentSize.height > 1 else { return }
+        let offsetX = max((boundsSize.width - contentSize.width) * 0.5, 0)
+        let offsetY = max((boundsSize.height - contentSize.height) * 0.5, 0)
+        let center = CGPoint(
+            x: contentSize.width * 0.5 + offsetX,
+            y: contentSize.height * 0.5 + offsetY
+        )
+        if imageView.center != center {
+            imageView.center = center
+        }
+    }
+}
