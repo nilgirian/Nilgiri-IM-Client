@@ -224,6 +224,21 @@ struct RootView: View {
                 Task { await session.retryOutage() }
             }
         }
+        .alert(
+            session.updateMessage ?? "",
+            isPresented: Binding(
+                get: { session.updateMessage != nil },
+                set: { shown in
+                    if shown == false {
+                        session.acknowledgeUpdateMessage()
+                    }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                session.acknowledgeUpdateMessage()
+            }
+        }
     }
 
     /// Login and the name/email form are portrait on iPhone. Wizard steps

@@ -85,6 +85,9 @@ final class IMSession: ObservableObject {
     @Published var status = "Parked on the IM server when this app is in the background."
     /// Set for one login, resume, reconnect, or creation attempt. Nil hides the alert.
     @Published var outageAlert: OutageKind?
+    /// Server sentence when this build's version differs. Nil hides the alert.
+    /// Set once from a successful login. OK clears it. Login does not wait on it.
+    @Published var updateMessage: String?
     /// After the first alert, since polling stays quiet until a new attempt or a success.
     private var outageLatched = false
     /// Retry dismisses the alert before the new attempt finishes. That dismiss must
@@ -585,6 +588,18 @@ final class IMSession: ObservableObject {
         outageAlert = nil
     }
 
+    /// OK on the version notice. The session is already open. This does not log out.
+    func acknowledgeUpdateMessage() {
+        updateMessage = nil
+    }
+
+    /// One notice per successful login. A missing or blank sentence hides the alert.
+    /// Assigning this does not wait, and it does not refuse the session.
+    private func noteUpdateMessage(_ message: String?) {
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        updateMessage = trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Retry repeats the request that failed. A stored bearer resumes.
     /// Create retries the form. A step retries the last answer. An abort retries DELETE.
     func retryOutage() async {
@@ -638,7 +653,11 @@ final class IMSession: ObservableObject {
             let http = try await createSend(
                 method: "POST",
                 path: "/v1/create",
-                json: ["name": trimmedName, "email": trimmedEmail]
+                json: [
+                    "name": trimmedName,
+                    "email": trimmedEmail,
+                    "appVersion": Self.appVersion
+                ]
             )
             guard generation == createGeneration else {
                 abortLateCreation(http.data)
@@ -1225,6 +1244,12 @@ final class IMSession: ObservableObject {
         }
     }
 
+    /// `CFBundleShortVersionString`. Login and the opening create request send
+    /// this as `appVersion`. A missing key is an empty string, which the server ignores.
+    private static var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    }
+
     private func passwordLogin() async {
         characterMissing = false
         guard name.isEmpty == false else { return }
@@ -1250,7 +1275,8 @@ final class IMSession: ObservableObject {
             "password": password,
             "color": true,
             "multi": true,
-            "active": true
+            "active": true,
+            "appVersion": Self.appVersion
         ]
         if let device = PushRegistration.currentDevice() {
             body["deviceToken"] = device.hex
@@ -1435,6 +1461,7 @@ final class IMSession: ObservableObject {
             if switching {
                 resetServerBadge()
             }
+            noteUpdateMessage(login.updateMessage)
             await settleAfterResume(announcement: arrivalAnnouncement(login.character, resumed: login.resumed))
         } catch {
             guard screen == screenGeneration else {
@@ -3502,6 +3529,7 @@ final class IMSession: ObservableObject {
             resetServerBadge()
         }
         let shownCharacter = login.character.isEmpty ? keptName : login.character
+        noteUpdateMessage(login.updateMessage)
         await settleAfterResume(announcement: arrivalAnnouncement(shownCharacter, resumed: login.resumed))
     }
 

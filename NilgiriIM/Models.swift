@@ -25,10 +25,12 @@ struct LoginResponse: Decodable {
     let deviceCount: Int?
     /// Server cap. The app also refuses a seventh character locally.
     let deviceLimit: Int?
+    /// Sentence when this build differs from the published version. Older servers omit it.
+    let updateMessage: String?
 
     private enum CodingKeys: String, CodingKey {
         case token, sessionId, character, lines, resumed, parked, disconnectedAt, menu, state
-        case active, deviceBound, deviceCount, deviceLimit
+        case active, deviceBound, deviceCount, deviceLimit, updateMessage
     }
 
     init(from decoder: Decoder) throws {
@@ -46,6 +48,7 @@ struct LoginResponse: Decodable {
         deviceBound = JSONBool.decodeIfPresent(container, forKey: .deviceBound)
         deviceCount = Self.decodeCount(container, forKey: .deviceCount)
         deviceLimit = Self.decodeCount(container, forKey: .deviceLimit)
+        updateMessage = try container.decodeIfPresent(String.self, forKey: .updateMessage)
     }
 
     private static func decodeCount(
