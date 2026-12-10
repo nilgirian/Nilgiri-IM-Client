@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 import UIKit
 
@@ -2594,6 +2595,17 @@ private struct LogGlobalFrameKey: PreferenceKey {
     }
 }
 
+/// A physical keyboard. `GCKeyboard.coalesced` stands for the hardware
+/// keyboards attached to the device, and is nil when only the software
+/// keyboard is up. Return and a hide-on send leave the command field
+/// first responder while one is attached. With none, the hide switch
+/// still dismisses.
+private enum HardwareKeyboard {
+    static var isAttached: Bool {
+        GCKeyboard.coalesced != nil
+    }
+}
+
 /// The command line, as opposed to a password field. A log tap uses the
 /// class to see which field is first responder, and refuses to resign while
 /// this orientation leaves the keyboard up.
@@ -2613,9 +2625,12 @@ private final class CommandTextField: UITextField {
 /// is written `true` while it is already first responder, so the keyboard
 /// drops and comes back. This field becomes first responder only on the
 /// transition into focus. Return resigns only when this orientation hides
-/// the keyboard. A long-press selection in the log, a swipe-down, and a
-/// hide-on send still end editing. A tap on the log does not, when this
-/// orientation leaves the keyboard up.
+/// the keyboard and no hardware keyboard is attached. A hardware keyboard
+/// keeps the field first responder on Return, so the cursor stays in the
+/// line. A long-press selection in the log and a swipe-down still end
+/// editing. A hide-on send ends editing only when no hardware keyboard is
+/// attached. A tap on the log does not, when this orientation leaves the
+/// keyboard up.
 ///
 /// `placeholder` is grey hint text, not the field value. Empty leaves the
 /// line blank. Typing replaces the hint the way a normal placeholder does.
@@ -2906,9 +2921,12 @@ private struct CommandLineField: UIViewRepresentable {
         }
 
         /// Return sends. Hide-off leaves the field first responder so the
-        /// keyboard does not animate out. Hide-on resigns on the keypress.
+        /// keyboard does not animate out. Hide-on resigns on the keypress,
+        /// unless a hardware keyboard is attached. Resigning then only
+        /// moves the cursor out of the field. The check is live: a keyboard
+        /// connected after the field was built still counts.
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            let dismiss = dismissOnSubmit
+            let dismiss = dismissOnSubmit && HardwareKeyboard.isAttached == false
             onSubmit()
             if dismiss, textField.isFirstResponder {
                 textField.resignFirstResponder()
@@ -3041,6 +3059,11 @@ struct TranscriptView: View {
     /// on `;` again. Kept for this play screen, not on disk. The key is the
     /// lowercased name, so a switch restores the line that character sent.
     @State private var lastCommandByCharacter: [String: String] = [:]
+    /// Hot-button line shown with that same grey hint, per character. The
+    /// field stays empty, so the next keystroke replaces the hint and an
+    /// empty Send repeats this line. Not copied into `lastCommandByCharacter`.
+    /// A typed Send clears it. Kept for this play screen, not on disk.
+    @State private var hotButtonRecallByCharacter: [String: String] = [:]
     /// The command field should be first responder. Set when this orientation
     /// keeps the keyboard, cleared when the player swipes it away or a switch hides it.
     @State private var keyboardHeld = false
@@ -3487,17 +3510,23 @@ struct TranscriptView: View {
         // Hide-on drops the keyboard on the keypress, not after the round trip.
         // Hide-off leaves an already-focused field alone so it does not resign
         // and become again. A blank field still takes that same keyboard step,
-        // then sends the grey placeholder when Keep last command is on.
+        // then sends the grey placeholder: the hot-button hint when one is
+        // showing, otherwise the last command when Keep last command is on.
         hideCommandKeyboardIfPreferred()
         let typed = session.command.trimmingCharacters(in: .whitespacesAndNewlines)
         if typed.isEmpty {
+            let recalled = hotButtonRecall
+            if recalled.isEmpty == false {
+                await repeatPlaceholderCommand(recalled)
+                return
+            }
             // Switch off, or nothing remembered yet: a blank Return still goes
             // through `send()`, which does not post an empty line.
             guard keyboardPrefs.keepLastCommand, lastCommand.isEmpty == false else {
                 await session.send()
                 return
             }
-            await repeatLastCommand()
+            await repeatPlaceholderCommand(lastCommand)
             return
         }
         let pieces = CommandSeparator.pieces(in: typed)
@@ -3507,6 +3536,7 @@ struct TranscriptView: View {
             await discardSeparatorOnlyLine()
             return
         }
+        clearHotButtonRecall()
         rememberLastCommand(typed)
         // One piece that is the whole line: `send()` trims and posts the field.
         if pieces.count == 1, pieces[0] == typed {
@@ -3516,13 +3546,14 @@ struct TranscriptView: View {
         await postCommandPieces(pieces)
     }
 
-    /// Empty field, Keep last command on. One stored line with no `;` still
-    /// uses `send(fallback:)`, which does not write the placeholder into the
-    /// field. A stored line with `;` is split and each piece is posted.
-    private func repeatLastCommand() async {
-        let pieces = CommandSeparator.pieces(in: lastCommand)
-        if pieces.count == 1, pieces[0] == lastCommand {
-            await session.send(fallback: lastCommand)
+    /// Empty field. One stored line with no `;` still uses `send(fallback:)`,
+    /// which does not write the placeholder into the field. A stored line
+    /// with `;` is split and each piece is posted. The last command and a
+    /// hot-button hint both come through here.
+    private func repeatPlaceholderCommand(_ command: String) async {
+        let pieces = CommandSeparator.pieces(in: command)
+        if pieces.count == 1, pieces[0] == command {
+            await session.send(fallback: command)
             return
         }
         guard pieces.isEmpty == false else {
@@ -3586,11 +3617,15 @@ struct TranscriptView: View {
     /// iPhone defaults to landscape on, portrait off. iPad defaults to both off.
     /// Off does not request focus again: the field is already first responder,
     /// and writing that again resigns and becomes, which flickers the keyboard.
+    /// A hardware keyboard is left first responder even when the switch is on.
+    /// Resigning would drop the cursor, and there is no software keyboard to hide.
+    /// With no hardware keyboard the switch still releases on the keypress.
     private func hideCommandKeyboardIfPreferred() {
         guard keyboardPrefs.hidesKeyboard(isPortrait: KeyboardHidePreferences.interfaceIsPortrait()) else {
             keepCommandKeyboard()
             return
         }
+        guard HardwareKeyboard.isAttached == false else { return }
         releaseCommandKeyboard()
     }
 
@@ -3781,6 +3816,22 @@ struct TranscriptView: View {
         return lastCommandByCharacter[key] ?? ""
     }
 
+    /// Grey hint for the hot button just sent. Empty when this character
+    /// has none, or nobody is selected. Not the stored last command.
+    private var hotButtonRecall: String {
+        let key = lastCommandKey(session.character)
+        guard key.isEmpty == false else { return "" }
+        return hotButtonRecallByCharacter[key] ?? ""
+    }
+
+    /// Drops the hot-button hint after a typed Send. The stored last
+    /// command is left as it was.
+    private func clearHotButtonRecall() {
+        let key = lastCommandKey(session.character)
+        guard key.isEmpty == false else { return }
+        hotButtonRecallByCharacter[key] = nil
+    }
+
     /// Lowercased name. A login echo that differs only by case stays on
     /// this character's line.
     private func lastCommandKey(_ name: String?) -> String {
@@ -3792,9 +3843,13 @@ struct TranscriptView: View {
         session.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Grey text in the command field. Empty when this character's switch is
-    /// off, or when this character has not sent from the input line yet.
+    /// Grey text in the command field. A hot-button line uses this same hint
+    /// the last command uses, so the next keystroke replaces it. With no
+    /// hot-button hint, the last command shows only while this character's
+    /// switch is on.
     private var commandPlaceholder: String {
+        let recalled = hotButtonRecall
+        if recalled.isEmpty == false { return recalled }
         guard keyboardPrefs.keepLastCommand, lastCommand.isEmpty == false else { return "" }
         return lastCommand
     }
@@ -3811,12 +3866,24 @@ struct TranscriptView: View {
     }
 
     /// The hot button's action, plus the hilited word when there is one.
+    /// The draft is cleared. The resolved line is the grey last-command
+    /// hint, not field text, so the next keystroke replaces it and an empty
+    /// Send repeats it. It is not stored as the last command. Clearing the
+    /// draft and changing the hint do not resign or become first responder.
     /// Empty action text does not send. The welcome menu is not a target.
-    /// The stored action is not edited.
+    /// The stored action is not edited. Compass directions and right-edge
+    /// actions stay on `sendDirection`.
     private func sendHotButton(_ button: HotButton) async {
-        guard session.atMenu == false, session.isDetached == false else { return }
+        guard session.atMenu == false, session.characterDeleteActive == false, session.isDetached == false else { return }
         guard let text = ActionShortcut.command(text: button.text, target: session.hilitedWord) else { return }
-        await sendDirection(text)
+        if session.command.isEmpty == false {
+            session.command = ""
+        }
+        let key = lastCommandKey(session.character)
+        if key.isEmpty == false {
+            hotButtonRecallByCharacter[key] = text
+        }
+        await session.sendLine(text)
     }
 
     /// A shortcut the drawer already joined with the hilite, when there was one.
