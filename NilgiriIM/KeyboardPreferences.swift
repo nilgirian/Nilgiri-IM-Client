@@ -49,6 +49,9 @@ enum CharacterPreferenceScope {
         "im.hideHotButtonLabels",
         "im.keepLastCommand",
         "im.showQuickReference",
+        "im.sayOnly",
+        "im.autocorrect",
+        "im.largeStatusLine",
         "im.matrixMode",
         "im.showHMVInScrollback",
         "im.actionShortcuts",
@@ -153,6 +156,9 @@ enum CharacterMenuSwitch {
     static let hotButtonLabels = "im.hideHotButtonLabels"
     static let keepLastCommand = "im.keepLastCommand"
     static let showQuickReference = "im.showQuickReference"
+    static let sayOnly = "im.sayOnly"
+    static let autocorrect = "im.autocorrect"
+    static let largeStatusLine = "im.largeStatusLine"
     static let matrixMode = "im.matrixMode"
     static let showHMVInScrollback = "im.showHMVInScrollback"
 
@@ -162,6 +168,9 @@ enum CharacterMenuSwitch {
         hotButtonLabels,
         keepLastCommand,
         showQuickReference,
+        sayOnly,
+        autocorrect,
+        largeStatusLine,
         matrixMode,
         showHMVInScrollback,
     ]
@@ -271,6 +280,33 @@ final class KeyboardHidePreferences: ObservableObject {
         }
     }
 
+    /// Hide the paperplane Send icon. Return and Say both send as say.
+    /// A blank Return does nothing. Off keeps Send. Missing key stays off.
+    @Published var sayOnly = false {
+        didSet {
+            guard sayOnly != oldValue else { return }
+            store(sayOnly, Key.sayOnly)
+        }
+    }
+
+    /// Command-field autocorrect. Off leaves autocorrect and spellcheck off.
+    /// Missing key stays off.
+    @Published var autocorrect = false {
+        didSet {
+            guard autocorrect != oldValue else { return }
+            store(autocorrect, Key.autocorrect)
+        }
+    }
+
+    /// Name, HMV counts, and alarm at 17 pt. Off keeps 12 pt.
+    /// Missing key stays off.
+    @Published var largeStatusLine = false {
+        didSet {
+            guard largeStatusLine != oldValue else { return }
+            store(largeStatusLine, Key.largeStatusLine)
+        }
+    }
+
     /// HMV prompt text in the scrollback. Off, the counts still update the
     /// status bar and the prompt is left out of the log. A missing key stays
     /// off and is not written here.
@@ -287,6 +323,9 @@ final class KeyboardHidePreferences: ObservableObject {
         static let hotButtonLabels = "im.hideHotButtonLabels"
         static let keepLastCommand = "im.keepLastCommand"
         static let showQuickReference = "im.showQuickReference"
+        static let sayOnly = "im.sayOnly"
+        static let autocorrect = "im.autocorrect"
+        static let largeStatusLine = "im.largeStatusLine"
         static let showHMVInScrollback = "im.showHMVInScrollback"
     }
 
@@ -333,6 +372,9 @@ final class KeyboardHidePreferences: ObservableObject {
         hideHotButtonLabels = Self.stored(defaults, scoped(Key.hotButtonLabels), fallback: false)
         keepLastCommand = Self.stored(defaults, scoped(Key.keepLastCommand), fallback: false)
         showQuickReference = Self.stored(defaults, scoped(Key.showQuickReference), fallback: true)
+        sayOnly = Self.stored(defaults, scoped(Key.sayOnly), fallback: false)
+        autocorrect = Self.stored(defaults, scoped(Key.autocorrect), fallback: false)
+        largeStatusLine = Self.stored(defaults, scoped(Key.largeStatusLine), fallback: false)
         showHMVInScrollback = Self.stored(defaults, scoped(Key.showHMVInScrollback), fallback: false)
     }
 
@@ -547,6 +589,9 @@ struct KeyboardSettingsDrawer: View {
                 Toggle("Show HMV in scrollback", isOn: $preferences.showHMVInScrollback)
                 Toggle("Hide hot button labels", isOn: $preferences.hideHotButtonLabels)
                 Toggle("Keep last command", isOn: $preferences.keepLastCommand)
+                Toggle("Say only (hide Send)", isOn: $preferences.sayOnly)
+                Toggle("Autocorrect", isOn: $preferences.autocorrect)
+                Toggle("Large status line", isOn: $preferences.largeStatusLine)
                 VStack(alignment: .leading, spacing: 12) {
                     reportIssuesLine
                     infoLink("Ultimate Beginner's Guide", urlString: Self.ultimateBeginnersGuideURL)

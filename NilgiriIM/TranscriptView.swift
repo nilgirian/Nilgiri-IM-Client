@@ -2641,7 +2641,10 @@ private final class CommandTextField: UITextField {
 /// say share this field. A keystroke past the cap is refused. A paste that
 /// would pass it keeps the leading characters that still fit, at the caret.
 ///
-/// Traits are set once. `textInputMode` is not overridden, and
+/// Traits are set once, except autocorrect, which follows the left-menu
+/// switch. Assigning `autocorrectionType` and, when this field is already
+/// first responder, reloading input views applies that switch in place.
+/// Spell checking stays off. `textInputMode` is not overridden, and
 /// `becomeFirstResponder` is not called from `updateUIView`: doing either
 /// restarts the input session, the caret blinks, and the keyboard never attaches.
 private struct CommandLineField: UIViewRepresentable {
@@ -2657,6 +2660,10 @@ private struct CommandLineField: UIViewRepresentable {
     var placeholder: String
     /// Matrix Mode. The field's ink follows it without rewriting the command.
     var matrix: Bool
+    /// Left-menu autocorrect. Off keeps autocorrect and spellcheck off.
+    var autocorrect: Bool
+    /// Say only. A blank Return does not send and does not resign.
+    var sayOnly: Bool
     /// A sheet or cover is over the play screen. The field resigns and does not
     /// take first responder back until this is false.
     var suspendKeep: Bool
@@ -2673,7 +2680,7 @@ private struct CommandLineField: UIViewRepresentable {
         field.borderStyle = .none
         field.keyboardType = .asciiCapable
         field.returnKeyType = .send
-        field.autocorrectionType = .no
+        field.autocorrectionType = autocorrect ? .yes : .no
         field.spellCheckingType = .no
         field.autocapitalizationType = .none
         field.keyboardAppearance = .dark
@@ -2730,6 +2737,8 @@ private struct CommandLineField: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onSubmit = onSubmit
         coordinator.dismissOnSubmit = dismissOnSubmit
+        coordinator.sayOnly = sayOnly
+        coordinator.applyAutocorrect(field, enabled: autocorrect)
         if coordinator.matrix != matrix {
             coordinator.matrix = matrix
             applyInk(field, enabled: matrix)
@@ -2804,6 +2813,8 @@ private struct CommandLineField: UIViewRepresentable {
         var textChanged: (String) -> Void = { _ in }
         var isFocused: Binding<Bool> = .constant(false)
         var dismissOnSubmit = false
+        /// Say only. Blank Return is ignored, including the hide-on-return resign.
+        var sayOnly = false
         var matrix: Bool?
         var wantsFocus = false
         /// Picker sheet or login cover. Resign is allowed, and a queued become
@@ -2811,6 +2822,22 @@ private struct CommandLineField: UIViewRepresentable {
         var suspendKeep = false
         var applyingText = false
         var becoming = false
+        /// Nil until the first update. That pass matches `makeUIView` and
+        /// does not reload. A later change reloads only while editing.
+        private var appliedAutocorrect: Bool?
+
+        /// Turns autocorrect on or off without resigning. Spell checking
+        /// stays `.no`. Reloading input views while this field is first
+        /// responder applies the trait. A resign and become would restart
+        /// the input session and drop the keyboard.
+        func applyAutocorrect(_ field: UITextField, enabled: Bool) {
+            guard appliedAutocorrect != enabled else { return }
+            let previous = appliedAutocorrect
+            appliedAutocorrect = enabled
+            field.autocorrectionType = enabled ? .yes : .no
+            guard previous != nil, field.isFirstResponder else { return }
+            field.reloadInputViews()
+        }
 
         @objc func editingChanged(_ field: UITextField) {
             guard applyingText == false else { return }
@@ -2925,7 +2952,15 @@ private struct CommandLineField: UIViewRepresentable {
         /// unless a hardware keyboard is attached. Resigning then only
         /// moves the cursor out of the field. The check is live: a keyboard
         /// connected after the field was built still counts.
+        /// Say only with an empty line does neither: nothing is posted and
+        /// the keyboard stays where it was.
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            let blank = (textField.text ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty
+            if sayOnly, blank {
+                return false
+            }
             let dismiss = dismissOnSubmit && HardwareKeyboard.isAttached == false
             onSubmit()
             if dismiss, textField.isFirstResponder {
@@ -3403,6 +3438,12 @@ struct TranscriptView: View {
         }
     }
 
+    /// 12 pt unless Large status line is on, then 17 pt. Weight, the
+    /// monospaced face, and each label's scale factor stay as they are.
+    private var statusLinePointSize: CGFloat {
+        keyboardPrefs.largeStatusLine ? 17 : 12
+    }
+
     /// Character name with the latest prompt beside it: "Sin  30h 100m 97v".
     /// A downed condition is bold red: "STUNNED", "DEAD", "INCAPACITATED".
     /// The name opens the character list. The counts are not part of that button.
@@ -3411,7 +3452,7 @@ struct TranscriptView: View {
             characterNameButton
             if let label = session.vitals?.label {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(.system(size: statusLinePointSize, weight: .medium, design: .monospaced))
                     .foregroundStyle(Color.yellow.matrix)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -3419,7 +3460,7 @@ struct TranscriptView: View {
             }
             if let alarm = session.vitals?.alarm {
                 Text(alarm)
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .font(.system(size: statusLinePointSize, weight: .bold, design: .monospaced))
                     .foregroundStyle(Color.red.matrix)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
@@ -3434,7 +3475,7 @@ struct TranscriptView: View {
             session.openCharacterPicker()
         } label: {
             Text(session.displayedCharacter ?? (session.choosingCharacter ? "Choose" : "IM"))
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .font(.system(size: statusLinePointSize, weight: .semibold, design: .monospaced))
                 .foregroundStyle(Color.primary.matrix)
                 .lineLimit(1)
         }
@@ -3610,6 +3651,8 @@ struct TranscriptView: View {
     /// Posts `say` plus the field. Text that already starts with `say` is sent
     /// as typed. `send()` clears the field before the request returns, and it
     /// reports failure only by changing `status`, so the draft comes back only then.
+    /// Say only uses this for Return as well as the Say icon. A blank field
+    /// returns without posting, and this path never stores a last command.
     private func sendSay() async {
         let draft = session.command
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -3820,7 +3863,8 @@ struct TranscriptView: View {
     /// Remembers a typed Send/Return line unless it is speech or a channel.
     /// The whole typed line is stored once, under the character on screen.
     /// A `;` inside it does not make a separate entry for each piece. The Say
-    /// button never calls this. Another character's line is left as it was.
+    /// button never calls this, and neither does Return while Say only is on.
+    /// Another character's line is left as it was.
     private func rememberLastCommand(_ text: String) {
         guard CommunicationCommand.isOutgoing(text) == false else { return }
         let key = lastCommandKey(session.character)
@@ -3866,7 +3910,7 @@ struct TranscriptView: View {
     /// Grey text in the command field. A hot-button line uses this same hint
     /// the last command uses, so the next keystroke replaces it. With no
     /// hot-button hint, the last command shows only while this character's
-    /// switch is on.
+    /// switch is on. Say only does not send this hint: a blank Return does nothing.
     private var commandPlaceholder: String {
         let recalled = hotButtonRecall
         if recalled.isEmpty == false { return recalled }
@@ -4037,8 +4081,18 @@ struct TranscriptView: View {
                     ),
                     placeholder: commandPlaceholder,
                     matrix: matrixMode.enabled,
+                    autocorrect: keyboardPrefs.autocorrect,
+                    sayOnly: keyboardPrefs.sayOnly,
                     suspendKeep: playScreenCoverPresented || quickReferenceOpen,
-                    onSubmit: { Task { await sendCommand() } }
+                    onSubmit: {
+                        Task {
+                            if keyboardPrefs.sayOnly {
+                                await sendSay()
+                            } else {
+                                await sendCommand()
+                            }
+                        }
+                    }
                 )
                     .onAppear {
                         showCommandKeyboardIfPreferred()
@@ -4066,12 +4120,14 @@ struct TranscriptView: View {
                 commandIcon("bubble.left.fill", label: "Say", disabled: typedCommandIsBlank) {
                     Task { await sendSay() }
                 }
-                commandIcon(
-                    "paperplane.fill",
-                    label: "Send",
-                    disabled: typedCommandIsBlank && commandPlaceholder.isEmpty
-                ) {
-                    Task { await sendCommand() }
+                if keyboardPrefs.sayOnly == false {
+                    commandIcon(
+                        "paperplane.fill",
+                        label: "Send",
+                        disabled: typedCommandIsBlank && commandPlaceholder.isEmpty
+                    ) {
+                        Task { await sendCommand() }
+                    }
                 }
             }
             .padding(.leading, 12)
