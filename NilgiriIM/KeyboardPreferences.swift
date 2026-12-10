@@ -48,6 +48,9 @@ enum CharacterPreferenceScope {
         "im.hideKeyboardLandscape",
         "im.hideHotButtonLabels",
         "im.keepLastCommand",
+        "im.sayOnly",
+        "im.autocorrect",
+        "im.largeStatusLine",
         "im.showActionHelp",
         "im.matrixMode",
         "im.actionShortcuts",
@@ -151,6 +154,9 @@ enum CharacterMenuSwitch {
     static let landscape = "im.hideKeyboardLandscape"
     static let hotButtonLabels = "im.hideHotButtonLabels"
     static let keepLastCommand = "im.keepLastCommand"
+    static let sayOnly = "im.sayOnly"
+    static let autocorrect = "im.autocorrect"
+    static let largeStatusLine = "im.largeStatusLine"
     static let showActionHelp = "im.showActionHelp"
     static let matrixMode = "im.matrixMode"
 
@@ -159,6 +165,9 @@ enum CharacterMenuSwitch {
         landscape,
         hotButtonLabels,
         keepLastCommand,
+        sayOnly,
+        autocorrect,
+        largeStatusLine,
         showActionHelp,
         matrixMode,
     ]
@@ -258,6 +267,33 @@ final class KeyboardHidePreferences: ObservableObject {
         }
     }
 
+    /// Hide the paperplane Send icon. Return and Say both send as say.
+    /// A blank Return does nothing. Off keeps Send. Missing key stays off.
+    @Published var sayOnly = false {
+        didSet {
+            guard sayOnly != oldValue else { return }
+            store(sayOnly, Key.sayOnly)
+        }
+    }
+
+    /// Command-field autocorrect. Off leaves autocorrect and spellcheck off.
+    /// Missing key stays off.
+    @Published var autocorrect = false {
+        didSet {
+            guard autocorrect != oldValue else { return }
+            store(autocorrect, Key.autocorrect)
+        }
+    }
+
+    /// Name, HMV counts, and alarm at 17 pt. Off keeps 12 pt.
+    /// Missing key stays off.
+    @Published var largeStatusLine = false {
+        didSet {
+            guard largeStatusLine != oldValue else { return }
+            store(largeStatusLine, Key.largeStatusLine)
+        }
+    }
+
     /// The line under Actions: double tap to edit.
     /// Missing key leaves it showing.
     @Published var showActionHelp = true {
@@ -272,6 +308,9 @@ final class KeyboardHidePreferences: ObservableObject {
         static let landscape = "im.hideKeyboardLandscape"
         static let hotButtonLabels = "im.hideHotButtonLabels"
         static let keepLastCommand = "im.keepLastCommand"
+        static let sayOnly = "im.sayOnly"
+        static let autocorrect = "im.autocorrect"
+        static let largeStatusLine = "im.largeStatusLine"
         static let showActionHelp = "im.showActionHelp"
     }
 
@@ -317,6 +356,9 @@ final class KeyboardHidePreferences: ObservableObject {
         hideInLandscape = Self.stored(defaults, scoped(Key.landscape), fallback: phone)
         hideHotButtonLabels = Self.stored(defaults, scoped(Key.hotButtonLabels), fallback: false)
         keepLastCommand = Self.stored(defaults, scoped(Key.keepLastCommand), fallback: false)
+        sayOnly = Self.stored(defaults, scoped(Key.sayOnly), fallback: false)
+        autocorrect = Self.stored(defaults, scoped(Key.autocorrect), fallback: false)
+        largeStatusLine = Self.stored(defaults, scoped(Key.largeStatusLine), fallback: false)
         showActionHelp = Self.stored(defaults, scoped(Key.showActionHelp), fallback: true)
     }
 
@@ -525,6 +567,9 @@ struct KeyboardSettingsDrawer: View {
                 Toggle("Matrix Mode", isOn: $matrixMode.enabled)
                 Toggle("Hide hot button labels", isOn: $preferences.hideHotButtonLabels)
                 Toggle("Keep last command", isOn: $preferences.keepLastCommand)
+                Toggle("Say only (hide Send)", isOn: $preferences.sayOnly)
+                Toggle("Autocorrect", isOn: $preferences.autocorrect)
+                Toggle("Large status line", isOn: $preferences.largeStatusLine)
                 Toggle("Show action help", isOn: $preferences.showActionHelp)
                 VStack(alignment: .leading, spacing: 12) {
                     reportIssuesLine
