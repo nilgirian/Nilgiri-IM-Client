@@ -424,6 +424,8 @@ struct KeyboardSettingsDrawer: View {
     private static let ultimateBeginnersGuideURL = "https://nilgiri.net/nilgiri/ultimate-beginners-guide"
     private static let newbieGuideURL = "https://nilgiri.net/nilgiri/newbie-strategy"
     private static let aboutNilgiriIMURL = "https://nilgiri.net/nilgiri/im_client"
+    private static let gossipURL = "https://nilgiri.net/gossip/"
+    private static let rankURL = "https://nilgiri.net/rank/"
 
     @State private var travel: CGFloat = 0
     @State private var dragOrigin: CGFloat?
@@ -516,6 +518,8 @@ struct KeyboardSettingsDrawer: View {
                     infoLink("Ultimate Beginner's Guide", urlString: Self.ultimateBeginnersGuideURL)
                     infoLink("Newbie guide", urlString: Self.newbieGuideURL)
                     infoLink("About Nilgiri IM", urlString: Self.aboutNilgiriIMURL)
+                    infoLink("Gossip", urlString: Self.gossipURL)
+                    infoLink("Rank", urlString: Self.rankURL)
                 }
                 if showsUnlink {
                     Spacer(minLength: 22)
