@@ -222,9 +222,9 @@ private final class ColourCarryCache {
             index += 1
         }
 
-        // A deleted prefix (the 4000-line cap) leaves a suffix whose ids are
-        // already cached. Keep those end states; they already include the
-        // colour of the lines that fell off.
+        // A deleted prefix (the cap, dropped a chunk at a time) leaves a suffix
+        // whose ids are already cached. Keep those end states; they already
+        // include the colour of the lines that fell off.
         if index < lines.count,
            let pos = indexByID[lines[index].id], pos >= index,
            old[pos].signature == signature(lines[index]) {
@@ -296,9 +296,13 @@ private struct TranscriptEdit {
 
 /// One attributed transcript. A scroll frame that does not change the lines,
 /// the font, or portrait-vs-landscape does not rebuild it. Appending lines
-/// keeps the prefix. A portrait flip restyles the whole log once.
+/// keeps the prefix and does not copy the whole attributed string. A portrait
+/// flip restyles the whole log once.
 private final class TranscriptDocumentStore {
     private(set) var attributed = NSAttributedString()
+    /// False after a partial edit. The full snapshot is taken only when a
+    /// caller needs the whole document, not on every appended line.
+    private var attributedCurrent = true
     private(set) var markers: [DocMarker] = []
 
     private var fontSize: CGFloat = -1
@@ -360,17 +364,27 @@ private final class TranscriptDocumentStore {
             || self.enlargeCommunication != enlargeCommunication
             || self.communicationColumns != columns
             || self.matrix != matrix
-        let signatures = lines.map(signature)
-        let lineIDs = lines.map(\.id)
+        let signatures: [Int]
+        let lineIDs: [String]
         var index = 0
-        if styleChanged == false {
-            let prefix = min(ids.count, lines.count)
-            while index < prefix, ids[index] == lineIDs[index], sigs[index] == signatures[index] {
-                index += 1
-            }
-            if index == lines.count, index == ids.count {
-                held = lines
-                return nil
+        if styleChanged == false, let extended = appendedSuffix(of: lines) {
+            // The stored rows are unchanged and only the tail is new.
+            // Rehashing the prefix is the full-array walk this skips.
+            signatures = extended.signatures
+            lineIDs = extended.lineIDs
+            index = ids.count
+        } else {
+            signatures = lines.map(signature)
+            lineIDs = lines.map(\.id)
+            if styleChanged == false {
+                let prefix = min(ids.count, lines.count)
+                while index < prefix, ids[index] == lineIDs[index], sigs[index] == signatures[index] {
+                    index += 1
+                }
+                if index == lines.count, index == ids.count {
+                    held = lines
+                    return nil
+                }
             }
         }
         let cut: Int
@@ -396,11 +410,46 @@ private final class TranscriptDocumentStore {
         held = lines
         let text: NSAttributedString
         if cut <= 0 || cut >= working.length {
-            text = cut <= 0 ? attributed : NSAttributedString()
+            // A full replace is the edit itself, so the copy is the text the
+            // view installs. An empty tail does not need that copy.
+            text = cut <= 0 ? attributedDocument() : NSAttributedString()
         } else {
             text = working.attributedSubstring(from: NSRange(location: cut, length: working.length - cut))
         }
         return TranscriptEdit(replaceFrom: max(0, cut), text: text)
+    }
+
+    /// Prefix identical to the rows already drawn, with at least one line after it.
+    /// Nil when a row was edited, inserted, or trimmed off the front: the caller
+    /// hashes every line and finds the new suffix itself. Line text is compared,
+    /// not rewritten.
+    private func appendedSuffix(of lines: [LineDTO]) -> (signatures: [Int], lineIDs: [String])? {
+        let stored = ids.count
+        guard stored > 0, held.count == stored, lines.count > stored else { return nil }
+        for offset in 0..<stored where lines[offset] != held[offset] {
+            return nil
+        }
+        var signatures = sigs
+        var lineIDs = ids
+        signatures.reserveCapacity(lines.count)
+        lineIDs.reserveCapacity(lines.count)
+        for offset in stored..<lines.count {
+            signatures.append(signature(lines[offset]))
+            lineIDs.append(lines[offset].id)
+        }
+        return (signatures, lineIDs)
+    }
+
+    /// The whole document. A suffix edit leaves this stale so the append path
+    /// does not copy every glyph it just kept.
+    func attributedDocument() -> NSAttributedString {
+        if attributedCurrent {
+            return attributed
+        }
+        let snapshot = NSAttributedString(attributedString: working)
+        attributed = snapshot
+        attributedCurrent = true
+        return snapshot
     }
 
     /// The next update writes the whole document. Line ids are server seqs,
@@ -418,6 +467,7 @@ private final class TranscriptDocumentStore {
         sigs = []
         working = NSMutableAttributedString()
         held = []
+        attributedCurrent = true
         needsJoiner = false
         lastWasSeparator = false
         lastMudFontSize = 0
@@ -450,6 +500,7 @@ private final class TranscriptDocumentStore {
         signatures: [Int],
         lineIDs: [String]
     ) {
+        attributedCurrent = false
         self.fontSize = fontSize
         self.slotWidth = width
         self.communicationColumns = communicationColumns
@@ -482,7 +533,6 @@ private final class TranscriptDocumentStore {
                 sigs.append(signatures[cursor])
             }
         }
-        attributed = NSAttributedString(attributedString: working)
     }
 
     private func append(_ line: LineDTO, fontSize: CGFloat, carry: ColourCarryCache) {
@@ -1998,7 +2048,7 @@ private struct TranscriptLog: UIViewRepresentable {
             if cut <= 0 {
                 storage.setAttributedString(edit.text)
             } else if cut > storage.length {
-                storage.setAttributedString(store.attributed)
+                storage.setAttributedString(store.attributedDocument())
             } else {
                 let tail = NSRange(location: cut, length: storage.length - cut)
                 storage.replaceCharacters(in: tail, with: edit.text)
@@ -3208,7 +3258,6 @@ struct TranscriptView: View {
                     openRequest: $actionSlotsOpenRequest,
                     logFrame: logGlobalFrame,
                     hilitedWord: session.hilitedWord,
-                    showActionHelp: keyboardPrefs.showActionHelp,
                     onOpenChange: { open in
                         actionSlotsCardChanged(open: open)
                     },
@@ -4353,14 +4402,19 @@ private struct GameMenuPanel: View {
 /// button. An exit into an unlit room uses that wash as an outline and no
 /// fill. Each tap posts the full direction through `session.send()`, the same
 /// as typing it. The pressed letter stays lit for a quarter second, then
-/// returns to ink. Hiding labels drops the letter only; the plate still
-/// lights and the tap still sends. Until an exits listing arrives, every
-/// letter is shown. After that, an open exit shows its letter, a dark exit
-/// shows the same letter on the outline and still sends, a closed door is
-/// grey and does not send, and a direction with no exit keeps a blank slot.
+/// returns to ink. Hiding labels drops the letter. An open plate still
+/// lights and the tap still sends. A closed door uses that same outline
+/// with a solid black interior, keeps its grey letter, and does not send.
+/// The black interior stays whether or not the letter is hidden. Until an
+/// exits listing arrives, every letter is shown. After that, an open exit
+/// shows its letter, a dark exit shows the same letter on the outline and
+/// still sends, a closed door is grey and does not send, and a direction
+/// the listing does not name draws no plate and no letter. The slot keeps
+/// its width, so the other buttons do not shift.
 private struct ActionPanel: View {
     @ObservedObject private var matrixMode = MatrixMode.shared
-    /// The letter is invisible. The row, the press light, and the tap stay.
+    /// The letter is invisible. An open or dark exit still lights and still
+    /// sends. A closed door keeps its black interior and still does not send.
     var hideLabels: Bool
     var exits: RoomExitListing?
     var send: (String) -> Void
@@ -4396,28 +4450,35 @@ private struct ActionPanel: View {
     }
 
     /// The slot width stays `maxWidth: .infinity` for every direction, so a
-    /// blank keeps the same place as a letter. The frame and the content
-    /// shape are the button's label. A plain button hit-tests that label
-    /// only, and a letter at opacity zero has no hit area, so those modifiers
-    /// have to sit inside the label or hiding it drops the tap. The command
-    /// is the direction word, not the letter on the plate.
+    /// direction with no exit keeps its place and the others do not shift.
+    /// That slot draws no plate and no letter, and the button does not send.
+    /// The frame and the content shape are the button's label. A plain button
+    /// hit-tests that label only, and a letter at opacity zero has no hit area,
+    /// so those modifiers have to sit inside the label or hiding it drops the
+    /// tap. The command is the direction word, not the letter on the plate.
     private func directionButton(_ direction: Direction) -> some View {
         let known = exits != nil
         let door = exits?.door(for: direction.command)
-        let showsLetter = known == false || door != nil
+        let present = known == false || door != nil
         // Dark is an open exit into an unlit room: same letter, still sends.
         let usable = known == false || door == .open || door == .dark
         let lit = usable && litCommands.contains(direction.command)
+        // A dark exit is this outline and no fill. A closed door uses the
+        // same outline; its interior is solid black, with or without the letter.
         let outlined = door == .dark && lit == false
+        let closed = door == .closed
         return Button {
             guard usable else { return }
             light(direction.command)
             send(direction.command)
         } label: {
             // Opacity stops at the letter. The slot's frame is the hit
-            // target, so a hidden letter still sends `direction.command`.
+            // target, so a hidden letter on an open or dark exit still sends
+            // `direction.command`. A direction the listing omits keeps that
+            // frame and draws nothing. A closed door keeps the frame and
+            // does not send.
             Text(verbatim: direction.label)
-                .opacity(showsLetter && hideLabels == false ? 1 : 0)
+                .opacity(present && hideLabels == false ? 1 : 0)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .contentShape(Rectangle())
@@ -4427,31 +4488,46 @@ private struct ActionPanel: View {
         .font(.system(.body, design: .monospaced))
         .foregroundStyle(letterInk(closed: door == .closed, lit: lit))
         .background {
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            if outlined {
-                shape
-                    .stroke(Chrome.hotButtonPlate, lineWidth: 1)
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, 3)
-            } else {
-                shape
-                    .fill(lit ? Chrome.hotButtonFlash : Chrome.hotButtonPlate)
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, 3)
+            if present {
+                let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                // One stroke for a dark exit and a closed door, so the outline
+                // matches. The black fill stops at the inner edge of that
+                // stroke, so the stroke still sits on the bar. A dark exit
+                // has no fill.
+                let outlineWidth: CGFloat = 1
+                let usesOutline = outlined || closed
+                ZStack {
+                    if closed {
+                        shape.inset(by: outlineWidth / 2).fill(Color.black)
+                    } else if usesOutline == false {
+                        shape.fill(lit ? Chrome.hotButtonFlash : Chrome.hotButtonPlate)
+                    }
+                    if usesOutline {
+                        shape.stroke(Chrome.hotButtonPlate, lineWidth: outlineWidth)
+                    }
+                }
+                .padding(.horizontal, 3)
+                .padding(.vertical, 3)
             }
         }
         .accessibilityLabel(direction.command)
-        .accessibilityHidden(showsLetter == false)
+        .accessibilityHidden(present == false)
     }
 
-    /// Closed doors stay readable and grey. An open or dark letter uses ink,
-    /// and a lit one is white.
+    /// Closed doors stay readable and grey. The grey is the letter from
+    /// before the black interior: `ink` (white 0.78) at alpha 0.38, which
+    /// sat on the white 0.20 plate. On the black fill that alpha resolves
+    /// to white 0.2964, so the same grey is composited over that plate on
+    /// black and drawn opaque: 0.78 × 0.38 + 0.20 × 0.62 = white 0.4204.
+    /// An open or dark letter uses ink, and a lit one is white.
     private func letterInk(closed: Bool, lit: Bool) -> Color {
         let color: Color
         if lit {
             color = .white
         } else if closed {
-            color = ink.opacity(0.38)
+            let letterAlpha = 0.38
+            let white = 0.78 * letterAlpha + Chrome.hotButtonPlateLighten * (1 - letterAlpha)
+            color = Color(white: white)
         } else {
             color = ink
         }
