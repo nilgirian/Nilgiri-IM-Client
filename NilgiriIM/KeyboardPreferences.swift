@@ -49,6 +49,7 @@ enum CharacterPreferenceScope {
         "im.hideHotButtonLabels",
         "im.keepLastCommand",
         "im.showActionHelp",
+        "im.showQuickReference",
         "im.matrixMode",
         "im.actionShortcuts",
         "im.hotButtons",
@@ -152,6 +153,7 @@ enum CharacterMenuSwitch {
     static let hotButtonLabels = "im.hideHotButtonLabels"
     static let keepLastCommand = "im.keepLastCommand"
     static let showActionHelp = "im.showActionHelp"
+    static let showQuickReference = "im.showQuickReference"
     static let matrixMode = "im.matrixMode"
 
     static let bases = [
@@ -160,6 +162,7 @@ enum CharacterMenuSwitch {
         hotButtonLabels,
         keepLastCommand,
         showActionHelp,
+        showQuickReference,
         matrixMode,
     ]
 
@@ -217,7 +220,9 @@ enum CharacterMenuSwitch {
 /// iPad keeps the keyboard up in both orientations. The hot-button switch
 /// hides letters only; a missing key leaves them showing. Keep last command
 /// defaults off. Show action help defaults on, so the line under Actions
-/// stays visible until the switch is turned off. Moving a switch writes the key.
+/// stays visible until the switch is turned off. Show quick reference
+/// defaults on, so the button stays until that switch is turned off.
+/// Moving a switch writes the key.
 final class KeyboardHidePreferences: ObservableObject {
     /// False until `init` has finished `load()`. The default values below are
     /// only so the properties exist before that call. `didSet` must not write
@@ -267,12 +272,21 @@ final class KeyboardHidePreferences: ObservableObject {
         }
     }
 
+    /// The quick-reference button on the log. Missing key leaves it showing.
+    @Published var showQuickReference = true {
+        didSet {
+            guard showQuickReference != oldValue else { return }
+            store(showQuickReference, Key.showQuickReference)
+        }
+    }
+
     private enum Key {
         static let portrait = "im.hideKeyboardPortrait"
         static let landscape = "im.hideKeyboardLandscape"
         static let hotButtonLabels = "im.hideHotButtonLabels"
         static let keepLastCommand = "im.keepLastCommand"
         static let showActionHelp = "im.showActionHelp"
+        static let showQuickReference = "im.showQuickReference"
     }
 
     /// Character whose keys are loaded. A switch to someone else reads again.
@@ -318,6 +332,7 @@ final class KeyboardHidePreferences: ObservableObject {
         hideHotButtonLabels = Self.stored(defaults, scoped(Key.hotButtonLabels), fallback: false)
         keepLastCommand = Self.stored(defaults, scoped(Key.keepLastCommand), fallback: false)
         showActionHelp = Self.stored(defaults, scoped(Key.showActionHelp), fallback: true)
+        showQuickReference = Self.stored(defaults, scoped(Key.showQuickReference), fallback: true)
     }
 
     /// A switch the player moved. `load` turns this off so reading a character
@@ -415,10 +430,11 @@ struct WindowPortraitProbe: UIViewRepresentable {
 }
 
 /// Dark grey card on the left edge. A rightward swipe from that edge opens it.
-/// Portrait and landscape keyboard switches, Matrix Mode, Hide hot button
-/// labels, Keep last command, and Show action help stay at the top. Report issues, the newbie
-/// guide, and About Nilgiri IM open in Safari. Unlink, while the player is
-/// in the game, sits at the bottom of the card.
+/// Portrait and landscape keyboard switches, Show quick reference button,
+/// Matrix Mode, Hide hot button labels, Keep last command, and Show action
+/// help stay at the top. Report issues, the newbie guide, and About Nilgiri
+/// IM open in Safari. Unlink, while the player is in the game, sits at the
+/// bottom of the card.
 struct KeyboardSettingsDrawer: View {
     @ObservedObject var preferences: KeyboardHidePreferences
     @ObservedObject var matrixMode: MatrixMode
@@ -522,6 +538,7 @@ struct KeyboardSettingsDrawer: View {
                     .foregroundStyle(Color(white: 0.62).matrix)
                 Toggle("Hide keyboard in portrait mode", isOn: $preferences.hideInPortrait)
                 Toggle("Hide keyboard in landscape mode", isOn: $preferences.hideInLandscape)
+                Toggle("Show quick reference button", isOn: $preferences.showQuickReference)
                 Toggle("Matrix Mode", isOn: $matrixMode.enabled)
                 Toggle("Hide hot button labels", isOn: $preferences.hideHotButtonLabels)
                 Toggle("Keep last command", isOn: $preferences.keepLastCommand)
