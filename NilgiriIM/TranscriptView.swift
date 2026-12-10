@@ -4323,14 +4323,18 @@ private struct GameMenuPanel: View {
 /// button. An exit into an unlit room uses that wash as an outline and no
 /// fill. Each tap posts the full direction through `session.send()`, the same
 /// as typing it. The pressed letter stays lit for a quarter second, then
-/// returns to ink. Hiding labels drops the letter only; the plate still
-/// lights and the tap still sends. Until an exits listing arrives, every
-/// letter is shown. After that, an open exit shows its letter, a dark exit
-/// shows the same letter on the outline and still sends, a closed door is
-/// grey and does not send, and a direction with no exit keeps a blank slot.
+/// returns to ink. Hiding labels drops the letter. An open plate still
+/// lights and the tap still sends. A closed door keeps its grey letter and
+/// does not send; with the letter hidden its plate is darker than an open
+/// one. Until an exits listing arrives, every letter is shown. After that,
+/// an open exit shows its letter, a dark exit shows the same letter on the
+/// outline and still sends, a closed door is grey and does not send, and a
+/// direction the listing does not name draws no plate and no letter. The
+/// slot keeps its width, so the other buttons do not shift.
 private struct ActionPanel: View {
     @ObservedObject private var matrixMode = MatrixMode.shared
-    /// The letter is invisible. The row, the press light, and the tap stay.
+    /// The letter is invisible. An open or dark exit still lights and still
+    /// sends. A closed door's plate is drawn darker, and it still does not send.
     var hideLabels: Bool
     var exits: RoomExitListing?
     var send: (String) -> Void
@@ -4366,28 +4370,34 @@ private struct ActionPanel: View {
     }
 
     /// The slot width stays `maxWidth: .infinity` for every direction, so a
-    /// blank keeps the same place as a letter. The frame and the content
-    /// shape are the button's label. A plain button hit-tests that label
-    /// only, and a letter at opacity zero has no hit area, so those modifiers
-    /// have to sit inside the label or hiding it drops the tap. The command
-    /// is the direction word, not the letter on the plate.
+    /// direction with no exit keeps its place and the others do not shift.
+    /// That slot draws no plate and no letter, and the button does not send.
+    /// The frame and the content shape are the button's label. A plain button
+    /// hit-tests that label only, and a letter at opacity zero has no hit area,
+    /// so those modifiers have to sit inside the label or hiding it drops the
+    /// tap. The command is the direction word, not the letter on the plate.
     private func directionButton(_ direction: Direction) -> some View {
         let known = exits != nil
         let door = exits?.door(for: direction.command)
-        let showsLetter = known == false || door != nil
+        let present = known == false || door != nil
         // Dark is an open exit into an unlit room: same letter, still sends.
         let usable = known == false || door == .open || door == .dark
         let lit = usable && litCommands.contains(direction.command)
         let outlined = door == .dark && lit == false
+        // The grey letter is the closed-door cue while it is showing. With
+        // labels hidden, the plate itself is darker than an open one.
+        let darkened = hideLabels && door == .closed
         return Button {
             guard usable else { return }
             light(direction.command)
             send(direction.command)
         } label: {
             // Opacity stops at the letter. The slot's frame is the hit
-            // target, so a hidden letter still sends `direction.command`.
+            // target, so a hidden letter on a real exit still sends
+            // `direction.command`. A direction the listing omits keeps that
+            // frame and draws nothing.
             Text(verbatim: direction.label)
-                .opacity(showsLetter && hideLabels == false ? 1 : 0)
+                .opacity(present && hideLabels == false ? 1 : 0)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .contentShape(Rectangle())
@@ -4397,21 +4407,36 @@ private struct ActionPanel: View {
         .font(.system(.body, design: .monospaced))
         .foregroundStyle(letterInk(closed: door == .closed, lit: lit))
         .background {
-            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            if outlined {
-                shape
-                    .stroke(Chrome.hotButtonPlate, lineWidth: 1)
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, 3)
-            } else {
-                shape
-                    .fill(lit ? Chrome.hotButtonFlash : Chrome.hotButtonPlate)
-                    .padding(.horizontal, 3)
-                    .padding(.vertical, 3)
+            if present {
+                let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                if outlined {
+                    shape
+                        .stroke(Chrome.hotButtonPlate, lineWidth: 1)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 3)
+                } else {
+                    shape
+                        .fill(plateFill(lit: lit, darkened: darkened))
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 3)
+                }
             }
         }
         .accessibilityLabel(direction.command)
-        .accessibilityHidden(showsLetter == false)
+        .accessibilityHidden(present == false)
+    }
+
+    /// Lit uses the shared flash. Otherwise the compass wash, except a closed
+    /// door with its letter hidden: black at the same 0.20, so the plate is
+    /// darker than an open one.
+    private func plateFill(lit: Bool, darkened: Bool) -> Color {
+        if lit {
+            return Chrome.hotButtonFlash
+        }
+        if darkened {
+            return Color.black.opacity(Chrome.hotButtonPlateLighten)
+        }
+        return Chrome.hotButtonPlate
     }
 
     /// Closed doors stay readable and grey. An open or dark letter uses ink,
