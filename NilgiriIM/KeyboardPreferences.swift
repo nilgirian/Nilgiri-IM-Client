@@ -436,6 +436,7 @@ struct KeyboardSettingsDrawer: View {
     private static let menuGrey = Color(white: 0.22).opacity(0.55)
 
     private static let reportIssuesURL = "https://github.com/nilgirian/Nilgiri-IM-Client/issues/new/choose"
+    private static let ultimateBeginnersGuideURL = "https://nilgiri.net/nilgiri/ultimate-beginners-guide"
     private static let newbieGuideURL = "https://nilgiri.net/nilgiri/newbie-strategy"
     private static let aboutNilgiriIMURL = "https://nilgiri.net/nilgiri/im_client"
 
@@ -528,6 +529,7 @@ struct KeyboardSettingsDrawer: View {
                 Toggle("Show action help", isOn: $preferences.showActionHelp)
                 VStack(alignment: .leading, spacing: 12) {
                     reportIssuesLine
+                    infoLink("Ultimate Beginner's Guide", urlString: Self.ultimateBeginnersGuideURL)
                     infoLink("Newbie guide", urlString: Self.newbieGuideURL)
                     infoLink("About Nilgiri IM", urlString: Self.aboutNilgiriIMURL)
                 }
