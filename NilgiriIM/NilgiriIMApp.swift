@@ -191,7 +191,7 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background && session.creating && session.createStep?.isPassword != true {
-                session.cancelCharacterCreation()
+                session.cancelCharacterCreation(becauseAppBackgrounded: true)
             }
         }
         .onChange(of: session.token) { _, _ in
@@ -222,6 +222,21 @@ struct RootView: View {
             }
             Button("Retry") {
                 Task { await session.retryOutage() }
+            }
+        }
+        .alert(
+            session.updateMessage ?? "",
+            isPresented: Binding(
+                get: { session.updateMessage != nil },
+                set: { shown in
+                    if shown == false {
+                        session.acknowledgeUpdateMessage()
+                    }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) {
+                session.acknowledgeUpdateMessage()
             }
         }
     }

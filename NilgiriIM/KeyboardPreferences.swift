@@ -48,7 +48,6 @@ enum CharacterPreferenceScope {
         "im.hideKeyboardLandscape",
         "im.hideHotButtonLabels",
         "im.keepLastCommand",
-        "im.showActionHelp",
         "im.matrixMode",
         "im.showHMVInScrollback",
         "im.actionShortcuts",
@@ -152,7 +151,6 @@ enum CharacterMenuSwitch {
     static let landscape = "im.hideKeyboardLandscape"
     static let hotButtonLabels = "im.hideHotButtonLabels"
     static let keepLastCommand = "im.keepLastCommand"
-    static let showActionHelp = "im.showActionHelp"
     static let matrixMode = "im.matrixMode"
     static let showHMVInScrollback = "im.showHMVInScrollback"
 
@@ -161,7 +159,6 @@ enum CharacterMenuSwitch {
         landscape,
         hotButtonLabels,
         keepLastCommand,
-        showActionHelp,
         matrixMode,
         showHMVInScrollback,
     ]
@@ -219,10 +216,9 @@ enum CharacterMenuSwitch {
 /// Missing keys keep the device default. iPhone hides in landscape only.
 /// iPad keeps the keyboard up in both orientations. The hot-button switch
 /// hides letters only; a missing key leaves them showing. Keep last command
-/// defaults off. Show action help defaults on, so the line under Actions
-/// stays visible until the switch is turned off. Show HMV in scrollback
-/// defaults off, so a prompt stays out of the log until that switch is on.
-/// Moving a switch writes the key. Loading a missing key does not.
+/// defaults off. Show HMV in scrollback defaults off, so a prompt stays out
+/// of the log until that switch is on. Moving a switch writes the key.
+/// Loading a missing key does not.
 final class KeyboardHidePreferences: ObservableObject {
     /// False until `init` has finished `load()`. The default values below are
     /// only so the properties exist before that call. `didSet` must not write
@@ -263,15 +259,6 @@ final class KeyboardHidePreferences: ObservableObject {
         }
     }
 
-    /// The line under Actions: double tap to edit.
-    /// Missing key leaves it showing.
-    @Published var showActionHelp = true {
-        didSet {
-            guard showActionHelp != oldValue else { return }
-            store(showActionHelp, Key.showActionHelp)
-        }
-    }
-
     /// HMV prompt text in the scrollback. Off, the counts still update the
     /// status bar and the prompt is left out of the log. A missing key stays
     /// off and is not written here.
@@ -287,7 +274,6 @@ final class KeyboardHidePreferences: ObservableObject {
         static let landscape = "im.hideKeyboardLandscape"
         static let hotButtonLabels = "im.hideHotButtonLabels"
         static let keepLastCommand = "im.keepLastCommand"
-        static let showActionHelp = "im.showActionHelp"
         static let showHMVInScrollback = "im.showHMVInScrollback"
     }
 
@@ -333,7 +319,6 @@ final class KeyboardHidePreferences: ObservableObject {
         hideInLandscape = Self.stored(defaults, scoped(Key.landscape), fallback: phone)
         hideHotButtonLabels = Self.stored(defaults, scoped(Key.hotButtonLabels), fallback: false)
         keepLastCommand = Self.stored(defaults, scoped(Key.keepLastCommand), fallback: false)
-        showActionHelp = Self.stored(defaults, scoped(Key.showActionHelp), fallback: true)
         showHMVInScrollback = Self.stored(defaults, scoped(Key.showHMVInScrollback), fallback: false)
     }
 
@@ -433,10 +418,9 @@ struct WindowPortraitProbe: UIViewRepresentable {
 
 /// Dark grey card on the left edge. A rightward swipe from that edge opens it.
 /// Portrait and landscape keyboard switches, Matrix Mode, Show HMV in
-/// scrollback, Hide hot button labels, Keep last command, and Show action
-/// help stay at the top. Report issues, the newbie guide, and About Nilgiri
-/// IM open in Safari. Unlink, while the player is in the game, sits at the
-/// bottom of the card.
+/// scrollback, Hide hot button labels, and Keep last command stay at the top.
+/// Report issues, the newbie guide, and About Nilgiri IM open in Safari.
+/// Unlink, while the player is in the game, sits at the bottom of the card.
 struct KeyboardSettingsDrawer: View {
     @ObservedObject var preferences: KeyboardHidePreferences
     @ObservedObject var matrixMode: MatrixMode
@@ -454,8 +438,11 @@ struct KeyboardSettingsDrawer: View {
     private static let menuGrey = Color(white: 0.22).opacity(0.55)
 
     private static let reportIssuesURL = "https://github.com/nilgirian/Nilgiri-IM-Client/issues/new/choose"
+    private static let ultimateBeginnersGuideURL = "https://nilgiri.net/nilgiri/ultimate-beginners-guide"
     private static let newbieGuideURL = "https://nilgiri.net/nilgiri/newbie-strategy"
     private static let aboutNilgiriIMURL = "https://nilgiri.net/nilgiri/im_client"
+    private static let gossipURL = "https://nilgiri.net/gossip/"
+    private static let rankURL = "https://nilgiri.net/rank/"
 
     @State private var travel: CGFloat = 0
     @State private var dragOrigin: CGFloat?
@@ -544,11 +531,13 @@ struct KeyboardSettingsDrawer: View {
                 Toggle("Show HMV in scrollback", isOn: $preferences.showHMVInScrollback)
                 Toggle("Hide hot button labels", isOn: $preferences.hideHotButtonLabels)
                 Toggle("Keep last command", isOn: $preferences.keepLastCommand)
-                Toggle("Show action help", isOn: $preferences.showActionHelp)
                 VStack(alignment: .leading, spacing: 12) {
                     reportIssuesLine
+                    infoLink("Ultimate Beginner's Guide", urlString: Self.ultimateBeginnersGuideURL)
                     infoLink("Newbie guide", urlString: Self.newbieGuideURL)
                     infoLink("About Nilgiri IM", urlString: Self.aboutNilgiriIMURL)
+                    infoLink("Gossip", urlString: Self.gossipURL)
+                    infoLink("Rank", urlString: Self.rankURL)
                 }
                 if showsUnlink {
                     Spacer(minLength: 22)
