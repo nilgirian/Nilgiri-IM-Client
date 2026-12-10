@@ -10,6 +10,51 @@ struct ProgressPulse: Equatable {
     let messages: [String]
 }
 
+/// Wakes one poll sleep when the event stream attaches or drops.
+/// `wake` can run on any thread and is safe to call more than once.
+private final class PollSleeper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var finished = false
+
+    func wake() {
+        let pending: CheckedContinuation<Void, Never>?
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume()
+    }
+
+    func wait(nanoseconds: UInt64) async {
+        let sleepTask = Task { [self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            self.wake()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                self.lock.lock()
+                if self.finished {
+                    self.lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                self.continuation = continuation
+                self.lock.unlock()
+            }
+        } onCancel: {
+            sleepTask.cancel()
+            self.wake()
+        }
+        sleepTask.cancel()
+    }
+}
+
 @MainActor
 final class IMSession: ObservableObject {
     /// Always the public IM host. A URL saved by an older build is removed and never read.
@@ -168,6 +213,20 @@ final class IMSession: ObservableObject {
     private var lastSeq: Int64 = 0
     private var pollTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
+    /// True while `stream()` is inside an open event-stream body.
+    /// Polling uses the short interval until this is set, then a slow heartbeat.
+    private var streamAttached = false
+    /// Bumped each time `streamAttached` flips, so a sleep can tell a drop from a timeout.
+    private var streamGeneration = 0
+    private var pollSleeper: PollSleeper?
+    /// `/since` while the event stream is down. This is the only catch-up if the stream never opens.
+    private static let livePollNanoseconds: UInt64 = 2_000_000_000
+    /// Badge clear and closed-session check while the event stream is healthy.
+    private static let liveHeartbeatNanoseconds: UInt64 = 30_000_000_000
+    /// Scrollback cap. Past this, oldest server lines drop in one chunk.
+    private static let transcriptCap = 4000
+    /// Where a chunk trim stops, so the next few hundred appends keep the same first row.
+    private static let transcriptTrimFloor = 3500
     private var didRestore = false
     private var didAutoLogin = false
     /// One re-login at a time. A poll tick during that attempt does not post another.
@@ -1788,21 +1847,66 @@ final class IMSession: ObservableObject {
     private func startLive() {
         stopLive()
         streamTask = Task { await stream() }
-        pollTask = Task {
-            while Task.isCancelled == false {
-                await catchUp()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
+        pollTask = Task { await pollLive() }
     }
 
     private func stopLive() {
         // Bump before cancel so a response that already arrived still sees it.
         liveEpoch += 1
+        if streamAttached {
+            streamAttached = false
+            streamGeneration += 1
+        }
+        pollSleeper?.wake()
+        pollSleeper = nil
         streamTask?.cancel()
         pollTask?.cancel()
         streamTask = nil
         pollTask = nil
+    }
+
+    /// `/since` is the fallback when the event stream is down, and a slow
+    /// heartbeat while it is up. The server's since handler clears the push
+    /// badge and reports a closed session; the stream does not. The stream
+    /// also does not replay the buffer, so the tick just after it attaches
+    /// closes the gap. A drop wakes the sleep and the short interval resumes.
+    private func pollLive() async {
+        while Task.isCancelled == false {
+            let generation = streamGeneration
+            await catchUp()
+            if Task.isCancelled { return }
+            if streamAttached, streamGeneration != generation {
+                await catchUp()
+                if Task.isCancelled { return }
+            }
+            let interval = streamAttached ? Self.liveHeartbeatNanoseconds : Self.livePollNanoseconds
+            await waitForStreamChange(nanoseconds: interval)
+        }
+    }
+
+    /// Returns when the interval elapses, the stream attaches or drops, or this task is cancelled.
+    private func waitForStreamChange(nanoseconds: UInt64) async {
+        let generation = streamGeneration
+        let sleeper = PollSleeper()
+        pollSleeper = sleeper
+        defer {
+            if pollSleeper === sleeper {
+                pollSleeper = nil
+            }
+        }
+        if streamGeneration != generation || Task.isCancelled {
+            return
+        }
+        await sleeper.wait(nanoseconds: nanoseconds)
+    }
+
+    /// The event-stream body is open, or it just closed. Wakes the poll so the
+    /// interval matches the new state on the next tick.
+    private func noteStreamAttached(_ attached: Bool) {
+        guard streamAttached != attached else { return }
+        streamAttached = attached
+        streamGeneration += 1
+        pollSleeper?.wake()
     }
 
     private func stream() async {
@@ -1814,6 +1918,18 @@ final class IMSession: ObservableObject {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         do {
             let (bytes, _) = try await URLSession.shared.bytes(for: req)
+            if Task.isCancelled || liveEpoch != epoch || self.sessionId != owner || self.token == nil {
+                return
+            }
+            // Lines that landed after the last since and before this body
+            // opened are not on the stream. The poll does one catch-up when
+            // this flips, then waits out the heartbeat.
+            noteStreamAttached(true)
+            defer {
+                if liveEpoch == epoch {
+                    noteStreamAttached(false)
+                }
+            }
             var eventName = ""
             var sawDisconnect = false
             for try await line in bytes.lines {
@@ -1898,7 +2014,7 @@ final class IMSession: ObservableObject {
         lastSeq = maxSeq
         // Keep the newest window before the separator is placed, so a long
         // replace does not anchor the gap in lines that are about to be dropped.
-        let window = shown.count > 4000 ? Array(shown.suffix(4000)) : shown
+        let window = shown.count > Self.transcriptCap ? Array(shown.suffix(Self.transcriptCap)) : shown
         publishLines(
             trimmed(applyingDisconnectSeparator(
                 window,
@@ -1917,7 +2033,10 @@ final class IMSession: ObservableObject {
         adoptDeath: Bool = true
     ) {
         let seenSeq = lastSeq
-        var next = lines
+        var added: [LineDTO] = []
+        if incoming.isEmpty == false {
+            added.reserveCapacity(incoming.count)
+        }
         for line in incoming {
             // A prompt-only update can reuse a seq the scroll already showed,
             // or a later poll can repeat the death lines. Header changes still
@@ -1937,27 +2056,47 @@ final class IMSession: ObservableObject {
                 // Exits are read off the text that will be shown. A repeated
                 // seq is not read again, and the stored line is not rewritten.
                 exitScan.consume(shownLine.text)
-                next.append(shownLine)
+                added.append(shownLine)
             }
         }
         noteRoomExits()
         commitVitals()
-        publishLines(
-            trimmed(applyingDisconnectSeparator(
+        // A gap row is the only edit that is not "new lines on the end".
+        // While none is pending, a duplicate poll must not copy the scrollback,
+        // and an append must not compare every stored line to itself.
+        let gapPending = serverDisconnectedAt != nil
+            || defaults.object(forKey: scopedKey(StoreKey.disconnectAt)) != nil
+        if added.isEmpty && gapPending == false {
+            persistCursor()
+            return
+        }
+        var next = lines
+        next.append(contentsOf: added)
+        if gapPending {
+            next = applyingDisconnectSeparator(
                 next,
                 seenSeq: seenSeq,
                 serverDisconnectedAt: serverDisconnectedAt
-            )),
-            animatedScroll: animatedScroll
-        )
+            )
+            publishLines(trimmed(next), animatedScroll: animatedScroll)
+        } else {
+            let published = trimmed(next)
+            // The new rows are still on the end unless the chunk trim ate them.
+            // Same length and same last id can still differ in the middle, so
+            // that case keeps the full compare.
+            let tailGrew = published.count != lines.count || published.last?.id != lines.last?.id
+            publishLines(published, animatedScroll: animatedScroll, knownChanged: tailGrew)
+        }
         persistCursor()
     }
 
     /// One assignment so the transcript lays out once, with the separator already
     /// in place. The pending flag is set first so that layout does not snap to
     /// the bottom before the reveal can run.
-    private func publishLines(_ next: [LineDTO], animatedScroll: Bool) {
-        guard next != lines else { return }
+    /// `knownChanged` skips the element walk when the caller already proved the
+    /// arrays differ. Line text is not compared or rewritten here.
+    private func publishLines(_ next: [LineDTO], animatedScroll: Bool, knownChanged: Bool = false) {
+        if knownChanged == false, next == lines { return }
         if animatedScroll, let separatorID = revealSeparatorID(previous: lines, next: next),
            separatorID != resumeSeparatorID {
             resumeSeparatorID = separatorID
@@ -2132,13 +2271,26 @@ final class IMSession: ObservableObject {
         return heldName.isEmpty == false && namesEqual(heldName, currentName) == false
     }
 
+    /// Past the cap, drop the oldest server lines in one chunk down to about
+    /// `transcriptTrimFloor`. One line at a time changes the first row id on
+    /// every append, and the text view then reparses the whole scrollback.
+    /// Separators are not server lines; they stay, in order. Line text is not
+    /// rewritten. Fewer than `drop` server lines means every server line goes
+    /// and whatever separators remain stay, same as the old one-by-one walk.
     private func trimmed(_ source: [LineDTO]) -> [LineDTO] {
-        var copy = source
-        while copy.count > 4000 {
-            guard let index = copy.firstIndex(where: { $0.isServerLine }) else { break }
-            copy.remove(at: index)
+        guard source.count > Self.transcriptCap else { return source }
+        let drop = source.count - Self.transcriptTrimFloor
+        var skipped = 0
+        var kept: [LineDTO] = []
+        kept.reserveCapacity(min(source.count, Self.transcriptTrimFloor))
+        for line in source {
+            if skipped < drop, line.isServerLine {
+                skipped += 1
+                continue
+            }
+            kept.append(line)
         }
-        return copy
+        return kept
     }
 
     private func shouldShow(_ line: LineDTO) -> Bool {
