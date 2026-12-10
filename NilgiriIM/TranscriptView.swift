@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 import UIKit
 
@@ -2544,6 +2545,17 @@ private struct LogGlobalFrameKey: PreferenceKey {
     }
 }
 
+/// A physical keyboard. `GCKeyboard.coalesced` stands for the hardware
+/// keyboards attached to the device, and is nil when only the software
+/// keyboard is up. Return and a hide-on send leave the command field
+/// first responder while one is attached. With none, the hide switch
+/// still dismisses.
+private enum HardwareKeyboard {
+    static var isAttached: Bool {
+        GCKeyboard.coalesced != nil
+    }
+}
+
 /// The command line, as opposed to a password field. A log tap uses the
 /// class to see which field is first responder, and refuses to resign while
 /// this orientation leaves the keyboard up.
@@ -2563,9 +2575,12 @@ private final class CommandTextField: UITextField {
 /// is written `true` while it is already first responder, so the keyboard
 /// drops and comes back. This field becomes first responder only on the
 /// transition into focus. Return resigns only when this orientation hides
-/// the keyboard. A long-press selection in the log, a swipe-down, and a
-/// hide-on send still end editing. A tap on the log does not, when this
-/// orientation leaves the keyboard up.
+/// the keyboard and no hardware keyboard is attached. A hardware keyboard
+/// keeps the field first responder on Return, so the cursor stays in the
+/// line. A long-press selection in the log and a swipe-down still end
+/// editing. A hide-on send ends editing only when no hardware keyboard is
+/// attached. A tap on the log does not, when this orientation leaves the
+/// keyboard up.
 ///
 /// `placeholder` is grey hint text, not the field value. Empty leaves the
 /// line blank. Typing replaces the hint the way a normal placeholder does.
@@ -2856,9 +2871,12 @@ private struct CommandLineField: UIViewRepresentable {
         }
 
         /// Return sends. Hide-off leaves the field first responder so the
-        /// keyboard does not animate out. Hide-on resigns on the keypress.
+        /// keyboard does not animate out. Hide-on resigns on the keypress,
+        /// unless a hardware keyboard is attached. Resigning then only
+        /// moves the cursor out of the field. The check is live: a keyboard
+        /// connected after the field was built still counts.
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            let dismiss = dismissOnSubmit
+            let dismiss = dismissOnSubmit && HardwareKeyboard.isAttached == false
             onSubmit()
             if dismiss, textField.isFirstResponder {
                 textField.resignFirstResponder()
@@ -3537,11 +3555,15 @@ struct TranscriptView: View {
     /// iPhone defaults to landscape on, portrait off. iPad defaults to both off.
     /// Off does not request focus again: the field is already first responder,
     /// and writing that again resigns and becomes, which flickers the keyboard.
+    /// A hardware keyboard is left first responder even when the switch is on.
+    /// Resigning would drop the cursor, and there is no software keyboard to hide.
+    /// With no hardware keyboard the switch still releases on the keypress.
     private func hideCommandKeyboardIfPreferred() {
         guard keyboardPrefs.hidesKeyboard(isPortrait: KeyboardHidePreferences.interfaceIsPortrait()) else {
             keepCommandKeyboard()
             return
         }
+        guard HardwareKeyboard.isAttached == false else { return }
         releaseCommandKeyboard()
     }
 
@@ -3762,12 +3784,20 @@ struct TranscriptView: View {
     }
 
     /// The hot button's action, plus the hilited word when there is one.
-    /// Empty action text does not send. The welcome menu is not a target.
-    /// The stored action is not edited.
+    /// That resolved line replaces the draft and is posted whole, the same
+    /// post a typed command uses after the field is read. `send()` would
+    /// clear the line, so this calls `sendLine` and leaves the text in the
+    /// field for Send to repeat. It is not stored as the last command.
+    /// The write goes through the command binding, which sets the field
+    /// text without resigning or becoming first responder. Empty action
+    /// text does not send. The welcome menu is not a target. The stored
+    /// action is not edited. Compass directions and right-edge actions
+    /// stay on `sendDirection`.
     private func sendHotButton(_ button: HotButton) async {
-        guard session.atMenu == false, session.isDetached == false else { return }
+        guard session.atMenu == false, session.characterDeleteActive == false, session.isDetached == false else { return }
         guard let text = ActionShortcut.command(text: button.text, target: session.hilitedWord) else { return }
-        await sendDirection(text)
+        session.command = text
+        await session.sendLine(text)
     }
 
     /// A shortcut the drawer already joined with the hilite, when there was one.
