@@ -2041,7 +2041,7 @@ final class IMSession: ObservableObject {
                 maxSeq = line.seq
             }
             guard let shownLine = presentable(line, live: false, adoptDeath: false) else { continue }
-            exitScan.consume(shownLine.text)
+            exitScan.consume(textForExitScan(line, shown: shownLine))
             shown.append(shownLine)
         }
         noteRoomExits()
@@ -2088,9 +2088,10 @@ final class IMSession: ObservableObject {
                 adoptDeath: fresh && adoptDeath
             ) else { continue }
             if fresh {
-                // Exits are read off the text that will be shown. A repeated
-                // seq is not read again, and the stored line is not rewritten.
-                exitScan.consume(shownLine.text)
+                // Exits are read with the prompt removed, which is the stored
+                // line while Show HMV in scrollback is off. A repeated seq is
+                // not read again, and the stored line is not rewritten.
+                exitScan.consume(textForExitScan(line, shown: shownLine))
                 added.append(shownLine)
             }
         }
@@ -2565,13 +2566,16 @@ final class IMSession: ObservableObject {
         return raw.endIndex
     }
 
-    /// Drops the color question and a line that is only an HMV prompt.
-    /// A prompt fused with other text keeps that text, including when the
-    /// count is negative. The newest prompt in the batch is remembered for
-    /// the header. `live` is false while replacing a buffer, so an old death
-    /// or experience line in that buffer does not flash.
-    /// `adoptDeath` is false for a login, resume, or full-buffer replay.
-    /// Those lines must not put DEAD back on the header.
+    /// Drops the color question and, while Show HMV in scrollback is off, a
+    /// line that is only an HMV prompt. A prompt fused with other text keeps
+    /// that text, including when the count is negative. The newest prompt in
+    /// the batch is remembered for the header either way. With the switch on,
+    /// the prompt stays in the line, and a newline is inserted after it when
+    /// more text shares that line. Lines already stored are not rewritten.
+    /// `live` is false while replacing a buffer, so an old death or experience
+    /// line in that buffer does not flash. `adoptDeath` is false for a login,
+    /// resume, or full-buffer replay. Those lines must not put DEAD back on
+    /// the header.
     private func presentable(_ line: LineDTO, live: Bool, adoptDeath: Bool = true) -> LineDTO? {
         guard shouldShow(line) else { return nil }
         let stripped = HMVPrompt.strip(line.text)
@@ -2597,10 +2601,133 @@ final class IMSession: ObservableObject {
         }
         noteDeath(on: line, live: live, prompt: stripped.vitals, adoptDeath: adoptDeath)
         noteProgress(stripped.text, live: live)
+        if showsHMVInScrollback, stripped.vitals != nil {
+            if stripped.text.isEmpty { return line }
+            let shown = Self.keepingPrompt(line.text)
+            if shown == line.text { return line }
+            return LineDTO(seq: line.seq, at: line.at, kind: line.kind, text: shown)
+        }
         guard stripped.text.isEmpty == false else { return nil }
         guard stripped.text != line.text else { return line }
         return LineDTO(seq: line.seq, at: line.at, kind: line.kind, text: stripped.text)
     }
+
+    /// The compass reads this. Off, it is the line that will be shown, which
+    /// already has the prompt removed. On, the stored line keeps the prompt,
+    /// so the listing is taken from the stripped text instead.
+    private func textForExitScan(_ line: LineDTO, shown: LineDTO) -> String {
+        guard showsHMVInScrollback else { return shown.text }
+        return HMVPrompt.strip(line.text).text
+    }
+
+    /// Missing key is off. Reading it does not create the key.
+    private var showsHMVInScrollback: Bool {
+        let key = CharacterPreferenceScope.storageKey(CharacterMenuSwitch.showHMVInScrollback)
+        guard defaults.object(forKey: key) != nil else { return false }
+        return defaults.bool(forKey: key)
+    }
+
+    /// The line with each HMV prompt left in place. A prompt at the end of the
+    /// line, or one already followed by a newline, is not given a second break.
+    /// Text that shares the prompt's line starts after a newline. Spaces, tabs,
+    /// a bare carriage return, and colour codes between `>` and that text stay
+    /// where they were. Nothing else is rewritten.
+    private static func keepingPrompt(_ raw: String) -> String {
+        let (plain, map) = promptPlainMap(raw)
+        guard plain.isEmpty == false else { return raw }
+        let ns = plain as NSString
+        let matches = hmvPromptExpression.matches(in: plain, range: NSRange(location: 0, length: ns.length))
+        guard matches.isEmpty == false else { return raw }
+        var breaks: [String.Index] = []
+        for match in matches {
+            guard let whole = Range(match.range, in: plain) else { continue }
+            let end = plain.distance(from: plain.startIndex, to: whole.upperBound)
+            guard end > 0, end <= map.count else { continue }
+            let afterPrompt = raw.index(after: map[end - 1])
+            guard let breakAt = followingTextStart(after: afterPrompt, in: raw) else { continue }
+            breaks.append(breakAt)
+        }
+        guard breaks.isEmpty == false else { return raw }
+        var text = ""
+        var cursor = raw.startIndex
+        for point in breaks {
+            guard point >= cursor, point <= raw.endIndex else { continue }
+            text.append(contentsOf: raw[cursor..<point])
+            text.append("\n")
+            cursor = point
+        }
+        if cursor < raw.endIndex {
+            text.append(contentsOf: raw[cursor...])
+        }
+        return text
+    }
+
+    /// Where the text after a prompt begins, when that text is still on the
+    /// prompt's line. Nil when a newline already separates them, or when the
+    /// line ends at the prompt.
+    private static func followingTextStart(after start: String.Index, in raw: String) -> String.Index? {
+        var index = start
+        while index < raw.endIndex {
+            let character = raw[index]
+            if character == " " || character == "\t" || character == "\r" {
+                index = raw.index(after: index)
+                continue
+            }
+            if let afterCode = endOfPromptColor(raw, from: index) {
+                index = afterCode
+                continue
+            }
+            if character.isNewline { return nil }
+            return index
+        }
+        return nil
+    }
+
+    /// CSI after `>`, skipped the same way the prompt strip leaves a reset in
+    /// place. Nil when `index` is not that sequence.
+    private static func endOfPromptColor(_ raw: String, from index: String.Index) -> String.Index? {
+        guard raw[index] == "\u{001B}" else { return nil }
+        let bracket = raw.index(after: index)
+        guard bracket < raw.endIndex, raw[bracket] == "[" else { return nil }
+        var cursor = raw.index(after: bracket)
+        while cursor < raw.endIndex {
+            let character = raw[cursor]
+            cursor = raw.index(after: cursor)
+            if character.isLetter { return cursor }
+        }
+        return cursor
+    }
+
+    /// Plain text plus the original index of each plain character. CSI is
+    /// skipped, matching the scan `HMVPrompt.strip` uses to find a prompt.
+    private static func promptPlainMap(_ raw: String) -> (String, [String.Index]) {
+        var plain = ""
+        var map: [String.Index] = []
+        var index = raw.startIndex
+        while index < raw.endIndex {
+            let next = raw.index(after: index)
+            if raw[index] == "\u{001B}", next < raw.endIndex, raw[next] == "[" {
+                var cursor = raw.index(after: next)
+                while cursor < raw.endIndex {
+                    let character = raw[cursor]
+                    cursor = raw.index(after: cursor)
+                    if character.isLetter { break }
+                }
+                index = cursor
+                continue
+            }
+            plain.append(raw[index])
+            map.append(index)
+            index = next
+        }
+        return (plain, map)
+    }
+
+    /// Same prompt `HMVPrompt.strip` removes, so the break lands on that prompt.
+    private static let hmvPromptExpression: NSRegularExpression = {
+        let pattern = #"<\s*(-?\d+)h\s+(-?\d+)m\s+(-?\d+)v([^<>]*)>"#
+        return try! NSRegularExpression(pattern: pattern)
+    }()
 
     /// A prompt that is not dead replaces the header completely.
     /// Prior DEAD counts are not copied onto the new numbers.
