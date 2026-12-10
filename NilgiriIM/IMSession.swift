@@ -704,20 +704,28 @@ final class IMSession: ObservableObject {
     /// Cancel, the creation screen leaving, or the app backgrounding before the
     /// password step. DELETE is fire-and-forget. The password step stays up:
     /// the player has to switch away to read the email.
-    func cancelCharacterCreation() {
+    /// `becauseAppBackgrounded` is the scene going to the background. Cancel
+    /// and leaving the screen use the other sentence.
+    func cancelCharacterCreation(becauseAppBackgrounded: Bool = false) {
         let cid = createCID
         createGeneration += 1
         clearCreationMemory()
-        status = "Character creation cancelled."
+        if becauseAppBackgrounded {
+            status = "Character creation was cancelled because you left the app. No character was created. Tap Create new character to start again."
+        } else {
+            status = "Character creation cancelled. No character was created."
+        }
         if let cid {
             deleteCreation(cid)
         }
     }
 
     /// Safety net when the wizard view goes away while a creation is still open.
+    /// A view removed after the app is already in the background uses that sentence.
     func abandonCharacterCreationIfNeeded() {
         guard createCID != nil else { return }
-        cancelCharacterCreation()
+        let leftApp = UIApplication.shared.applicationState == .background
+        cancelCharacterCreation(becauseAppBackgrounded: leftApp)
     }
 
     /// Posts the command line. `fallback` is sent only when the field is blank,
@@ -3413,7 +3421,7 @@ final class IMSession: ObservableObject {
                 }
                 setCreateCID(cid)
                 createGreeting = greetingText(object["greeting"]) ?? ""
-                publishCreateStep(step)
+                publishCreateStep(step, in: object)
                 createError = nil
                 return
             }
@@ -3423,11 +3431,13 @@ final class IMSession: ObservableObject {
             if let g = greetingText(object["greeting"]) {
                 createGreeting = g
             }
-            publishCreateStep(step)
+            publishCreateStep(step, in: object)
             return
         }
         let message = errorText(from: http.data, status: http.status)
-        if phase == .answer, isAbortError(message) {
+        // Abort is the raw code. The sentence shown above may already be the
+        // server's message, which is not the word "aborted" or "closed".
+        if phase == .answer, isAbortError(rawCreationError(http.data)) {
             returnToLogin(message)
             return
         }
@@ -3538,11 +3548,13 @@ final class IMSession: ObservableObject {
 
     /// Every decoded step, including a reroll whose kind, label, and options match.
     /// A step `error` that is an IM server code is replaced for the red label.
+    /// A non-empty `message` on that step is shown instead, unchanged.
     /// `info` is still copied unchanged.
-    private func publishCreateStep(_ step: CreateStep) {
+    private func publishCreateStep(_ step: CreateStep, in object: [String: Any]) {
         var step = step
-        if let error = step.error {
-            step.error = creationErrorCopy(error)
+        if let error = step.error, error.isEmpty == false {
+            let source = (object["step"] as? [String: Any]) ?? object
+            step.error = creationFailureText(in: source) ?? creationErrorCopy(error)
         }
         createStep = step
         createStepSerial += 1
@@ -3603,13 +3615,15 @@ final class IMSession: ObservableObject {
         let aborted = status == "aborted" || object["aborted"] as? Bool == true
         let closed = status == "closed" || object["closed"] as? Bool == true
         guard aborted || closed else { return nil }
-        if let error = object["error"] as? String, error.isEmpty == false {
-            return creationErrorCopy(error)
+        if let shown = creationFailureText(in: object) {
+            return shown
         }
-        if status == "aborted" || status == "closed" {
-            return raw
-        }
-        return aborted ? "aborted" : "closed"
+        return creationErrorCopy(aborted ? "aborted" : "closed")
+    }
+
+    /// The `error` field, before it is turned into a sentence. Empty when absent.
+    private func rawCreationError(_ data: Data) -> String {
+        (jsonObject(data)?["error"] as? String) ?? ""
     }
 
     private func isAbortError(_ error: String) -> Bool {
@@ -3641,10 +3655,8 @@ final class IMSession: ObservableObject {
         if let sentence = deletedCharacterSentence(in: data) {
             return sentence
         }
-        if let object = jsonObject(data),
-           let error = object["error"] as? String,
-           error.isEmpty == false {
-            return creationErrorCopy(error)
+        if let object = jsonObject(data), let shown = creationFailureText(in: object) {
+            return shown
         }
         if (200...299).contains(status) {
             return "Character creation returned an unexpected response."
@@ -3652,13 +3664,53 @@ final class IMSession: ObservableObject {
         return "Creation failed (\(status))"
     }
 
-    /// IM server creation codes shown on the form. `exists` means the name is taken.
-    /// Any other string, including a MUD sentence, is returned unchanged.
+    /// A non-empty server `message` is returned unchanged. Otherwise `error`
+    /// is a known creation code, or the server's own words.
+    private func creationFailureText(in object: [String: Any]) -> String? {
+        if let message = object["message"] as? String,
+           message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            return message
+        }
+        guard let error = object["error"] as? String, error.isEmpty == false else { return nil }
+        return creationErrorCopy(error)
+    }
+
+    /// IM server creation codes shown on the form and after a creation ends.
+    /// `exists` keeps the sentence this app already used. Any other string,
+    /// including a MUD sentence, is returned unchanged.
     /// Greetings, step info, and transcript lines are not passed through here.
     private func creationErrorCopy(_ error: String) -> String {
         let code = error.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code.compare("short", options: .caseInsensitive) == .orderedSame {
+            return "That name is too short."
+        }
+        if code.compare("long", options: .caseInsensitive) == .orderedSame {
+            return "That name is too long."
+        }
+        if code.compare("nonalpha", options: .caseInsensitive) == .orderedSame {
+            return "Names can only use letters."
+        }
+        if code.compare("registered", options: .caseInsensitive) == .orderedSame {
+            return "That name is being registered. Try another."
+        }
+        if code.compare("banned", options: .caseInsensitive) == .orderedSame
+            || code.compare("locked", options: .caseInsensitive) == .orderedSame {
+            return "That name can't be used right now."
+        }
+        if code.compare("name", options: .caseInsensitive) == .orderedSame {
+            return "That name was not accepted."
+        }
+        if code.compare("email", options: .caseInsensitive) == .orderedSame {
+            return "That email address is invalid."
+        }
         if code.compare("exists", options: .caseInsensitive) == .orderedSame {
             return "That name has already been taken"
+        }
+        if code.compare("aborted", options: .caseInsensitive) == .orderedSame {
+            return "Creation was cancelled."
+        }
+        if code.compare("closed", options: .caseInsensitive) == .orderedSame {
+            return "The game closed the connection."
         }
         return error
     }

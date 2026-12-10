@@ -22,6 +22,14 @@ struct LoginView: View {
             || session.status.contains("That character can no longer be used.")
     }
 
+    /// The server's login error. "No such character" is kept as sent, with a
+    /// second line that points at Create new character.
+    private var loginStatusText: String {
+        let status = session.status
+        guard status.contains("No such character") else { return status }
+        return status + "\nCheck the spelling, or tap Create new character to make one."
+    }
+
     var body: some View {
         NavigationStack {
             Form {
@@ -79,7 +87,7 @@ struct LoginView: View {
                     .listRowSeparator(.hidden)
                 } footer: {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(verbatim: session.status)
+                        Text(verbatim: loginStatusText)
                             .foregroundStyle(loginStatusIsAlert ? Color.red.matrix : Color(white: 0.78).matrix)
                         if session.characterMissing {
                             Button("Create new character") {
