@@ -4435,14 +4435,20 @@ private struct ActionPanel: View {
         .accessibilityHidden(present == false)
     }
 
-    /// Closed doors stay readable and grey. An open or dark letter uses ink,
-    /// and a lit one is white.
+    /// Closed doors stay readable and grey. The grey is the letter from
+    /// before the black interior: `ink` (white 0.78) at alpha 0.38, which
+    /// sat on the white 0.20 plate. On the black fill that alpha resolves
+    /// to white 0.2964, so the same grey is composited over that plate on
+    /// black and drawn opaque: 0.78 × 0.38 + 0.20 × 0.62 = white 0.4204.
+    /// An open or dark letter uses ink, and a lit one is white.
     private func letterInk(closed: Bool, lit: Bool) -> Color {
         let color: Color
         if lit {
             color = .white
         } else if closed {
-            color = ink.opacity(0.38)
+            let letterAlpha = 0.38
+            let white = 0.78 * letterAlpha + Chrome.hotButtonPlateLighten * (1 - letterAlpha)
+            color = Color(white: white)
         } else {
             color = ink
         }
