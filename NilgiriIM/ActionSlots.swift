@@ -1638,8 +1638,6 @@ struct ActionSlotsDrawer: View {
     var logFrame: CGRect
     /// Word hilited in the log, appended when a shortcut is sent.
     var hilitedWord: String?
-    /// Left-menu switch. On shows the line under Actions.
-    var showActionHelp: Bool
     /// The card settled open or closed. Not called during the drag, so a swipe
     /// that slides back shut does not dismiss the keyboard and bring it back.
     var onOpenChange: (Bool) -> Void
@@ -1916,32 +1914,21 @@ struct ActionSlotsDrawer: View {
     }
 
     private var actionsHeader: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: 0) {
-                sectionTitle("Actions")
-                if menu.canAdd {
-                    Button(action: addShortcut) {
-                        Text("+")
-                            .font(.system(size: 22, weight: .medium, design: .monospaced))
-                            .foregroundStyle(Color(white: 0.92))
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Add shortcut")
+        HStack(alignment: .center, spacing: 0) {
+            sectionTitle("Actions")
+            if menu.canAdd {
+                Button(action: addShortcut) {
+                    Text("+")
+                        .font(.system(size: 22, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Color(white: 0.92))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                Spacer(minLength: 0)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add shortcut")
             }
-            if showActionHelp {
-                helpLine("Double tap to edit")
-            }
+            Spacer(minLength: 0)
         }
-    }
-
-    private func helpLine(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 12, design: .monospaced))
-            .foregroundStyle(MatrixShade.display(Color(white: 0.62), enabled: matrixMode.enabled))
     }
 
     private var sectionDivider: some View {

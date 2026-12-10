@@ -10,6 +10,51 @@ struct ProgressPulse: Equatable {
     let messages: [String]
 }
 
+/// Wakes one poll sleep when the event stream attaches or drops.
+/// `wake` can run on any thread and is safe to call more than once.
+private final class PollSleeper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var finished = false
+
+    func wake() {
+        let pending: CheckedContinuation<Void, Never>?
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume()
+    }
+
+    func wait(nanoseconds: UInt64) async {
+        let sleepTask = Task { [self] in
+            try? await Task.sleep(nanoseconds: nanoseconds)
+            self.wake()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                self.lock.lock()
+                if self.finished {
+                    self.lock.unlock()
+                    continuation.resume()
+                    return
+                }
+                self.continuation = continuation
+                self.lock.unlock()
+            }
+        } onCancel: {
+            sleepTask.cancel()
+            self.wake()
+        }
+        sleepTask.cancel()
+    }
+}
+
 @MainActor
 final class IMSession: ObservableObject {
     /// Always the public IM host. A URL saved by an older build is removed and never read.
@@ -40,6 +85,9 @@ final class IMSession: ObservableObject {
     @Published var status = "Parked on the IM server when this app is in the background."
     /// Set for one login, resume, reconnect, or creation attempt. Nil hides the alert.
     @Published var outageAlert: OutageKind?
+    /// Server sentence when this build's version differs. Nil hides the alert.
+    /// Set once from a successful login. OK clears it. Login does not wait on it.
+    @Published var updateMessage: String?
     /// After the first alert, since polling stays quiet until a new attempt or a success.
     private var outageLatched = false
     /// Retry dismisses the alert before the new attempt finishes. That dismiss must
@@ -168,6 +216,20 @@ final class IMSession: ObservableObject {
     private var lastSeq: Int64 = 0
     private var pollTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
+    /// True while `stream()` is inside an open event-stream body.
+    /// Polling uses the short interval until this is set, then a slow heartbeat.
+    private var streamAttached = false
+    /// Bumped each time `streamAttached` flips, so a sleep can tell a drop from a timeout.
+    private var streamGeneration = 0
+    private var pollSleeper: PollSleeper?
+    /// `/since` while the event stream is down. This is the only catch-up if the stream never opens.
+    private static let livePollNanoseconds: UInt64 = 2_000_000_000
+    /// Badge clear and closed-session check while the event stream is healthy.
+    private static let liveHeartbeatNanoseconds: UInt64 = 30_000_000_000
+    /// Scrollback cap. Past this, oldest server lines drop in one chunk.
+    private static let transcriptCap = 4000
+    /// Where a chunk trim stops, so the next few hundred appends keep the same first row.
+    private static let transcriptTrimFloor = 3500
     private var didRestore = false
     private var didAutoLogin = false
     /// One re-login at a time. A poll tick during that attempt does not post another.
@@ -526,6 +588,18 @@ final class IMSession: ObservableObject {
         outageAlert = nil
     }
 
+    /// OK on the version notice. The session is already open. This does not log out.
+    func acknowledgeUpdateMessage() {
+        updateMessage = nil
+    }
+
+    /// One notice per successful login. A missing or blank sentence hides the alert.
+    /// Assigning this does not wait, and it does not refuse the session.
+    private func noteUpdateMessage(_ message: String?) {
+        let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        updateMessage = trimmed.isEmpty ? nil : trimmed
+    }
+
     /// Retry repeats the request that failed. A stored bearer resumes.
     /// Create retries the form. A step retries the last answer. An abort retries DELETE.
     func retryOutage() async {
@@ -579,7 +653,11 @@ final class IMSession: ObservableObject {
             let http = try await createSend(
                 method: "POST",
                 path: "/v1/create",
-                json: ["name": trimmedName, "email": trimmedEmail]
+                json: [
+                    "name": trimmedName,
+                    "email": trimmedEmail,
+                    "appVersion": Self.appVersion
+                ]
             )
             guard generation == createGeneration else {
                 abortLateCreation(http.data)
@@ -645,20 +723,28 @@ final class IMSession: ObservableObject {
     /// Cancel, the creation screen leaving, or the app backgrounding before the
     /// password step. DELETE is fire-and-forget. The password step stays up:
     /// the player has to switch away to read the email.
-    func cancelCharacterCreation() {
+    /// `becauseAppBackgrounded` is the scene going to the background. Cancel
+    /// and leaving the screen use the other sentence.
+    func cancelCharacterCreation(becauseAppBackgrounded: Bool = false) {
         let cid = createCID
         createGeneration += 1
         clearCreationMemory()
-        status = "Character creation cancelled."
+        if becauseAppBackgrounded {
+            status = "Character creation was cancelled because you left the app. No character was created. Tap Create new character to start again."
+        } else {
+            status = "Character creation cancelled. No character was created."
+        }
         if let cid {
             deleteCreation(cid)
         }
     }
 
     /// Safety net when the wizard view goes away while a creation is still open.
+    /// A view removed after the app is already in the background uses that sentence.
     func abandonCharacterCreationIfNeeded() {
         guard createCID != nil else { return }
-        cancelCharacterCreation()
+        let leftApp = UIApplication.shared.applicationState == .background
+        cancelCharacterCreation(becauseAppBackgrounded: leftApp)
     }
 
     /// Posts the command line. `fallback` is sent only when the field is blank,
@@ -1158,6 +1244,12 @@ final class IMSession: ObservableObject {
         }
     }
 
+    /// `CFBundleShortVersionString`. Login and the opening create request send
+    /// this as `appVersion`. A missing key is an empty string, which the server ignores.
+    private static var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    }
+
     private func passwordLogin() async {
         characterMissing = false
         guard name.isEmpty == false else { return }
@@ -1183,7 +1275,8 @@ final class IMSession: ObservableObject {
             "password": password,
             "color": true,
             "multi": true,
-            "active": true
+            "active": true,
+            "appVersion": Self.appVersion
         ]
         if let device = PushRegistration.currentDevice() {
             body["deviceToken"] = device.hex
@@ -1368,6 +1461,7 @@ final class IMSession: ObservableObject {
             if switching {
                 resetServerBadge()
             }
+            noteUpdateMessage(login.updateMessage)
             await settleAfterResume(announcement: arrivalAnnouncement(login.character, resumed: login.resumed))
         } catch {
             guard screen == screenGeneration else {
@@ -1788,21 +1882,66 @@ final class IMSession: ObservableObject {
     private func startLive() {
         stopLive()
         streamTask = Task { await stream() }
-        pollTask = Task {
-            while Task.isCancelled == false {
-                await catchUp()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
+        pollTask = Task { await pollLive() }
     }
 
     private func stopLive() {
         // Bump before cancel so a response that already arrived still sees it.
         liveEpoch += 1
+        if streamAttached {
+            streamAttached = false
+            streamGeneration += 1
+        }
+        pollSleeper?.wake()
+        pollSleeper = nil
         streamTask?.cancel()
         pollTask?.cancel()
         streamTask = nil
         pollTask = nil
+    }
+
+    /// `/since` is the fallback when the event stream is down, and a slow
+    /// heartbeat while it is up. The server's since handler clears the push
+    /// badge and reports a closed session; the stream does not. The stream
+    /// also does not replay the buffer, so the tick just after it attaches
+    /// closes the gap. A drop wakes the sleep and the short interval resumes.
+    private func pollLive() async {
+        while Task.isCancelled == false {
+            let generation = streamGeneration
+            await catchUp()
+            if Task.isCancelled { return }
+            if streamAttached, streamGeneration != generation {
+                await catchUp()
+                if Task.isCancelled { return }
+            }
+            let interval = streamAttached ? Self.liveHeartbeatNanoseconds : Self.livePollNanoseconds
+            await waitForStreamChange(nanoseconds: interval)
+        }
+    }
+
+    /// Returns when the interval elapses, the stream attaches or drops, or this task is cancelled.
+    private func waitForStreamChange(nanoseconds: UInt64) async {
+        let generation = streamGeneration
+        let sleeper = PollSleeper()
+        pollSleeper = sleeper
+        defer {
+            if pollSleeper === sleeper {
+                pollSleeper = nil
+            }
+        }
+        if streamGeneration != generation || Task.isCancelled {
+            return
+        }
+        await sleeper.wait(nanoseconds: nanoseconds)
+    }
+
+    /// The event-stream body is open, or it just closed. Wakes the poll so the
+    /// interval matches the new state on the next tick.
+    private func noteStreamAttached(_ attached: Bool) {
+        guard streamAttached != attached else { return }
+        streamAttached = attached
+        streamGeneration += 1
+        pollSleeper?.wake()
     }
 
     private func stream() async {
@@ -1814,6 +1953,18 @@ final class IMSession: ObservableObject {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         do {
             let (bytes, _) = try await URLSession.shared.bytes(for: req)
+            if Task.isCancelled || liveEpoch != epoch || self.sessionId != owner || self.token == nil {
+                return
+            }
+            // Lines that landed after the last since and before this body
+            // opened are not on the stream. The poll does one catch-up when
+            // this flips, then waits out the heartbeat.
+            noteStreamAttached(true)
+            defer {
+                if liveEpoch == epoch {
+                    noteStreamAttached(false)
+                }
+            }
             var eventName = ""
             var sawDisconnect = false
             for try await line in bytes.lines {
@@ -1898,7 +2049,7 @@ final class IMSession: ObservableObject {
         lastSeq = maxSeq
         // Keep the newest window before the separator is placed, so a long
         // replace does not anchor the gap in lines that are about to be dropped.
-        let window = shown.count > 4000 ? Array(shown.suffix(4000)) : shown
+        let window = shown.count > Self.transcriptCap ? Array(shown.suffix(Self.transcriptCap)) : shown
         publishLines(
             trimmed(applyingDisconnectSeparator(
                 window,
@@ -1917,7 +2068,10 @@ final class IMSession: ObservableObject {
         adoptDeath: Bool = true
     ) {
         let seenSeq = lastSeq
-        var next = lines
+        var added: [LineDTO] = []
+        if incoming.isEmpty == false {
+            added.reserveCapacity(incoming.count)
+        }
         for line in incoming {
             // A prompt-only update can reuse a seq the scroll already showed,
             // or a later poll can repeat the death lines. Header changes still
@@ -1937,27 +2091,47 @@ final class IMSession: ObservableObject {
                 // Exits are read off the text that will be shown. A repeated
                 // seq is not read again, and the stored line is not rewritten.
                 exitScan.consume(shownLine.text)
-                next.append(shownLine)
+                added.append(shownLine)
             }
         }
         noteRoomExits()
         commitVitals()
-        publishLines(
-            trimmed(applyingDisconnectSeparator(
+        // A gap row is the only edit that is not "new lines on the end".
+        // While none is pending, a duplicate poll must not copy the scrollback,
+        // and an append must not compare every stored line to itself.
+        let gapPending = serverDisconnectedAt != nil
+            || defaults.object(forKey: scopedKey(StoreKey.disconnectAt)) != nil
+        if added.isEmpty && gapPending == false {
+            persistCursor()
+            return
+        }
+        var next = lines
+        next.append(contentsOf: added)
+        if gapPending {
+            next = applyingDisconnectSeparator(
                 next,
                 seenSeq: seenSeq,
                 serverDisconnectedAt: serverDisconnectedAt
-            )),
-            animatedScroll: animatedScroll
-        )
+            )
+            publishLines(trimmed(next), animatedScroll: animatedScroll)
+        } else {
+            let published = trimmed(next)
+            // The new rows are still on the end unless the chunk trim ate them.
+            // Same length and same last id can still differ in the middle, so
+            // that case keeps the full compare.
+            let tailGrew = published.count != lines.count || published.last?.id != lines.last?.id
+            publishLines(published, animatedScroll: animatedScroll, knownChanged: tailGrew)
+        }
         persistCursor()
     }
 
     /// One assignment so the transcript lays out once, with the separator already
     /// in place. The pending flag is set first so that layout does not snap to
     /// the bottom before the reveal can run.
-    private func publishLines(_ next: [LineDTO], animatedScroll: Bool) {
-        guard next != lines else { return }
+    /// `knownChanged` skips the element walk when the caller already proved the
+    /// arrays differ. Line text is not compared or rewritten here.
+    private func publishLines(_ next: [LineDTO], animatedScroll: Bool, knownChanged: Bool = false) {
+        if knownChanged == false, next == lines { return }
         if animatedScroll, let separatorID = revealSeparatorID(previous: lines, next: next),
            separatorID != resumeSeparatorID {
             resumeSeparatorID = separatorID
@@ -2132,13 +2306,26 @@ final class IMSession: ObservableObject {
         return heldName.isEmpty == false && namesEqual(heldName, currentName) == false
     }
 
+    /// Past the cap, drop the oldest server lines in one chunk down to about
+    /// `transcriptTrimFloor`. One line at a time changes the first row id on
+    /// every append, and the text view then reparses the whole scrollback.
+    /// Separators are not server lines; they stay, in order. Line text is not
+    /// rewritten. Fewer than `drop` server lines means every server line goes
+    /// and whatever separators remain stay, same as the old one-by-one walk.
     private func trimmed(_ source: [LineDTO]) -> [LineDTO] {
-        var copy = source
-        while copy.count > 4000 {
-            guard let index = copy.firstIndex(where: { $0.isServerLine }) else { break }
-            copy.remove(at: index)
+        guard source.count > Self.transcriptCap else { return source }
+        let drop = source.count - Self.transcriptTrimFloor
+        var skipped = 0
+        var kept: [LineDTO] = []
+        kept.reserveCapacity(min(source.count, Self.transcriptTrimFloor))
+        for line in source {
+            if skipped < drop, line.isServerLine {
+                skipped += 1
+                continue
+            }
+            kept.append(line)
         }
-        return copy
+        return kept
     }
 
     private func shouldShow(_ line: LineDTO) -> Bool {
@@ -3261,7 +3448,7 @@ final class IMSession: ObservableObject {
                 }
                 setCreateCID(cid)
                 createGreeting = greetingText(object["greeting"]) ?? ""
-                publishCreateStep(step)
+                publishCreateStep(step, in: object)
                 createError = nil
                 return
             }
@@ -3271,11 +3458,13 @@ final class IMSession: ObservableObject {
             if let g = greetingText(object["greeting"]) {
                 createGreeting = g
             }
-            publishCreateStep(step)
+            publishCreateStep(step, in: object)
             return
         }
         let message = errorText(from: http.data, status: http.status)
-        if phase == .answer, isAbortError(message) {
+        // Abort is the raw code. The sentence shown above may already be the
+        // server's message, which is not the word "aborted" or "closed".
+        if phase == .answer, isAbortError(rawCreationError(http.data)) {
             returnToLogin(message)
             return
         }
@@ -3340,6 +3529,7 @@ final class IMSession: ObservableObject {
             resetServerBadge()
         }
         let shownCharacter = login.character.isEmpty ? keptName : login.character
+        noteUpdateMessage(login.updateMessage)
         await settleAfterResume(announcement: arrivalAnnouncement(shownCharacter, resumed: login.resumed))
     }
 
@@ -3386,11 +3576,13 @@ final class IMSession: ObservableObject {
 
     /// Every decoded step, including a reroll whose kind, label, and options match.
     /// A step `error` that is an IM server code is replaced for the red label.
+    /// A non-empty `message` on that step is shown instead, unchanged.
     /// `info` is still copied unchanged.
-    private func publishCreateStep(_ step: CreateStep) {
+    private func publishCreateStep(_ step: CreateStep, in object: [String: Any]) {
         var step = step
-        if let error = step.error {
-            step.error = creationErrorCopy(error)
+        if let error = step.error, error.isEmpty == false {
+            let source = (object["step"] as? [String: Any]) ?? object
+            step.error = creationFailureText(in: source) ?? creationErrorCopy(error)
         }
         createStep = step
         createStepSerial += 1
@@ -3451,13 +3643,15 @@ final class IMSession: ObservableObject {
         let aborted = status == "aborted" || object["aborted"] as? Bool == true
         let closed = status == "closed" || object["closed"] as? Bool == true
         guard aborted || closed else { return nil }
-        if let error = object["error"] as? String, error.isEmpty == false {
-            return creationErrorCopy(error)
+        if let shown = creationFailureText(in: object) {
+            return shown
         }
-        if status == "aborted" || status == "closed" {
-            return raw
-        }
-        return aborted ? "aborted" : "closed"
+        return creationErrorCopy(aborted ? "aborted" : "closed")
+    }
+
+    /// The `error` field, before it is turned into a sentence. Empty when absent.
+    private func rawCreationError(_ data: Data) -> String {
+        (jsonObject(data)?["error"] as? String) ?? ""
     }
 
     private func isAbortError(_ error: String) -> Bool {
@@ -3489,10 +3683,8 @@ final class IMSession: ObservableObject {
         if let sentence = deletedCharacterSentence(in: data) {
             return sentence
         }
-        if let object = jsonObject(data),
-           let error = object["error"] as? String,
-           error.isEmpty == false {
-            return creationErrorCopy(error)
+        if let object = jsonObject(data), let shown = creationFailureText(in: object) {
+            return shown
         }
         if (200...299).contains(status) {
             return "Character creation returned an unexpected response."
@@ -3500,13 +3692,53 @@ final class IMSession: ObservableObject {
         return "Creation failed (\(status))"
     }
 
-    /// IM server creation codes shown on the form. `exists` means the name is taken.
-    /// Any other string, including a MUD sentence, is returned unchanged.
+    /// A non-empty server `message` is returned unchanged. Otherwise `error`
+    /// is a known creation code, or the server's own words.
+    private func creationFailureText(in object: [String: Any]) -> String? {
+        if let message = object["message"] as? String,
+           message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false {
+            return message
+        }
+        guard let error = object["error"] as? String, error.isEmpty == false else { return nil }
+        return creationErrorCopy(error)
+    }
+
+    /// IM server creation codes shown on the form and after a creation ends.
+    /// `exists` keeps the sentence this app already used. Any other string,
+    /// including a MUD sentence, is returned unchanged.
     /// Greetings, step info, and transcript lines are not passed through here.
     private func creationErrorCopy(_ error: String) -> String {
         let code = error.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code.compare("short", options: .caseInsensitive) == .orderedSame {
+            return "That name is too short."
+        }
+        if code.compare("long", options: .caseInsensitive) == .orderedSame {
+            return "That name is too long."
+        }
+        if code.compare("nonalpha", options: .caseInsensitive) == .orderedSame {
+            return "Names can only use letters."
+        }
+        if code.compare("registered", options: .caseInsensitive) == .orderedSame {
+            return "That name is being registered. Try another."
+        }
+        if code.compare("banned", options: .caseInsensitive) == .orderedSame
+            || code.compare("locked", options: .caseInsensitive) == .orderedSame {
+            return "That name can't be used right now."
+        }
+        if code.compare("name", options: .caseInsensitive) == .orderedSame {
+            return "That name was not accepted."
+        }
+        if code.compare("email", options: .caseInsensitive) == .orderedSame {
+            return "That email address is invalid."
+        }
         if code.compare("exists", options: .caseInsensitive) == .orderedSame {
             return "That name has already been taken"
+        }
+        if code.compare("aborted", options: .caseInsensitive) == .orderedSame {
+            return "Creation was cancelled."
+        }
+        if code.compare("closed", options: .caseInsensitive) == .orderedSame {
+            return "The game closed the connection."
         }
         return error
     }
