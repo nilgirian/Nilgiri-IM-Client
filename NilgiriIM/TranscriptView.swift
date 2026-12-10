@@ -4324,17 +4324,18 @@ private struct GameMenuPanel: View {
 /// fill. Each tap posts the full direction through `session.send()`, the same
 /// as typing it. The pressed letter stays lit for a quarter second, then
 /// returns to ink. Hiding labels drops the letter. An open plate still
-/// lights and the tap still sends. A closed door keeps its grey letter and
-/// does not send; with the letter hidden its plate is darker than an open
-/// one. Until an exits listing arrives, every letter is shown. After that,
-/// an open exit shows its letter, a dark exit shows the same letter on the
-/// outline and still sends, a closed door is grey and does not send, and a
-/// direction the listing does not name draws no plate and no letter. The
-/// slot keeps its width, so the other buttons do not shift.
+/// lights and the tap still sends. A closed door uses that same outline
+/// with a solid black interior, keeps its grey letter, and does not send.
+/// The black interior stays whether or not the letter is hidden. Until an
+/// exits listing arrives, every letter is shown. After that, an open exit
+/// shows its letter, a dark exit shows the same letter on the outline and
+/// still sends, a closed door is grey and does not send, and a direction
+/// the listing does not name draws no plate and no letter. The slot keeps
+/// its width, so the other buttons do not shift.
 private struct ActionPanel: View {
     @ObservedObject private var matrixMode = MatrixMode.shared
     /// The letter is invisible. An open or dark exit still lights and still
-    /// sends. A closed door's plate is drawn darker, and it still does not send.
+    /// sends. A closed door keeps its black interior and still does not send.
     var hideLabels: Bool
     var exits: RoomExitListing?
     var send: (String) -> Void
@@ -4383,19 +4384,20 @@ private struct ActionPanel: View {
         // Dark is an open exit into an unlit room: same letter, still sends.
         let usable = known == false || door == .open || door == .dark
         let lit = usable && litCommands.contains(direction.command)
+        // A dark exit is this outline and no fill. A closed door uses the
+        // same outline; its interior is solid black, with or without the letter.
         let outlined = door == .dark && lit == false
-        // The grey letter is the closed-door cue while it is showing. With
-        // labels hidden, the plate itself is darker than an open one.
-        let darkened = hideLabels && door == .closed
+        let closed = door == .closed
         return Button {
             guard usable else { return }
             light(direction.command)
             send(direction.command)
         } label: {
             // Opacity stops at the letter. The slot's frame is the hit
-            // target, so a hidden letter on a real exit still sends
+            // target, so a hidden letter on an open or dark exit still sends
             // `direction.command`. A direction the listing omits keeps that
-            // frame and draws nothing.
+            // frame and draws nothing. A closed door keeps the frame and
+            // does not send.
             Text(verbatim: direction.label)
                 .opacity(present && hideLabels == false ? 1 : 0)
                 .frame(maxWidth: .infinity)
@@ -4409,34 +4411,28 @@ private struct ActionPanel: View {
         .background {
             if present {
                 let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-                if outlined {
-                    shape
-                        .stroke(Chrome.hotButtonPlate, lineWidth: 1)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 3)
-                } else {
-                    shape
-                        .fill(plateFill(lit: lit, darkened: darkened))
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 3)
+                // One stroke for a dark exit and a closed door, so the outline
+                // matches. The black fill stops at the inner edge of that
+                // stroke, so the stroke still sits on the bar. A dark exit
+                // has no fill.
+                let outlineWidth: CGFloat = 1
+                let usesOutline = outlined || closed
+                ZStack {
+                    if closed {
+                        shape.inset(by: outlineWidth / 2).fill(Color.black)
+                    } else if usesOutline == false {
+                        shape.fill(lit ? Chrome.hotButtonFlash : Chrome.hotButtonPlate)
+                    }
+                    if usesOutline {
+                        shape.stroke(Chrome.hotButtonPlate, lineWidth: outlineWidth)
+                    }
                 }
+                .padding(.horizontal, 3)
+                .padding(.vertical, 3)
             }
         }
         .accessibilityLabel(direction.command)
         .accessibilityHidden(present == false)
-    }
-
-    /// Lit uses the shared flash. Otherwise the compass wash, except a closed
-    /// door with its letter hidden: black at the same 0.20, so the plate is
-    /// darker than an open one.
-    private func plateFill(lit: Bool, darkened: Bool) -> Color {
-        if lit {
-            return Chrome.hotButtonFlash
-        }
-        if darkened {
-            return Color.black.opacity(Chrome.hotButtonPlateLighten)
-        }
-        return Chrome.hotButtonPlate
     }
 
     /// Closed doors stay readable and grey. An open or dark letter uses ink,
