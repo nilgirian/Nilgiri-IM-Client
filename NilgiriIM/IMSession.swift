@@ -79,6 +79,12 @@ final class IMSession: ObservableObject {
     /// the transcript is wiped. Reading it does not change line text.
     @Published private(set) var roomExits: RoomExitListing?
     @Published var lines: [LineDTO] = []
+    /// SGR at the start of each visible line. Prompt-only lines that are not
+    /// shown still move `colourCarry`, so a reset on a dropped prompt is the
+    /// next row's start. The line text is not rewritten.
+    private(set) var colourStarts: [String: Ansi.State] = [:]
+    /// SGR after the last raw line walked, including lines that were not shown.
+    private var colourCarry = Ansi.State.initial
     /// Word hilited in the main transcript. Nil when nothing is hilited.
     /// Later actions can target this. The server's line text is not changed.
     @Published private(set) var hilitedWord: String?
@@ -345,6 +351,9 @@ final class IMSession: ObservableObject {
         /// Scrollback kept, MUD not attached. The command bar stays down.
         var detached: Bool = false
         var detachReason: String? = nil
+        /// SGR walk for `lines`, including prompt-only lines that were not stored.
+        var colourCarry: Ansi.State = .initial
+        var lineColourStarts: [String: Ansi.State] = [:]
     }
 
     private static let maxCharacters = 6
@@ -370,8 +379,8 @@ final class IMSession: ObservableObject {
         /// Proxy or MUD outage. The stored token and session id stay.
         case outage(OutageKind)
         /// Since applied a session that is not attached (`connected` false, or
-        /// `closed` with `resumed`). Login follows. The transcript and the
-        /// divider stay. The command bar does not.
+        /// `closed` with `resumed`). The transcript and the divider stay.
+        /// The command bar does not. Reconnect opens the login screen.
         case detached
         /// The on-screen session changed while this request was in flight.
         /// Nothing was applied. The caller must not log the new character out.
@@ -532,8 +541,9 @@ final class IMSession: ObservableObject {
         case .closed:
             await handleClosedSession()
         case .detached:
-            // since already inserted the divider. Login reattaches; it must not clear it.
-            await autoPasswordLogin()
+            // since already inserted the divider and the latest scrollback.
+            // Stay there. Reconnect opens the login screen; it does not enter the game.
+            stopLive()
         case .rejected:
             _ = await handleRejectedSession(thenLogin: true)
         case .superseded:
@@ -806,21 +816,21 @@ final class IMSession: ObservableObject {
             let data = try await postInput(choice)
             // A since poll may have already dropped this menu session.
             guard token != nil else { return }
-            if responseClosed(data) {
+            // Quit always leaves for the name and password screen.
+            // A closed body does the same for a menu park.
+            if responseClosed(data) || choice == "0" {
                 await finishMenuUnlink()
                 return
             }
             noteMenuFlag(data)
-            if choice == "0", atMenu {
-                menuExit = false
-            }
         } catch is NotConnected {
-            if choice == "0", token != nil {
-                menuExit = false
+            if choice == "0" {
+                await finishMenuUnlink()
             }
         } catch {
-            if choice == "0", token != nil {
-                menuExit = false
+            if choice == "0" {
+                await finishMenuUnlink()
+                return
             }
             if token != nil {
                 status = failureMessage(error)
@@ -1007,6 +1017,9 @@ final class IMSession: ObservableObject {
 
     @discardableResult
     func park(_ value: Bool) async -> Bool {
+        let screen = screenGeneration
+        let owner = sessionId
+        let bearer = token
         let closingMenu = value && atMenu && characterDeleteActive == false
         parked = value
         if value, closingMenu == false {
@@ -1018,9 +1031,10 @@ final class IMSession: ObservableObject {
             persistAccount()
         }
         do {
-            let data = try await post("/park", ["parked": value])
-            // Unlink during this request already returned to the login screen.
-            guard token != nil else { return true }
+            guard let owner, let bearer else { return false }
+            let data = try await post("/park", ["parked": value], sessionId: owner, bearer: bearer)
+            // A switch or unlink during this request owns the screen now.
+            guard screen == screenGeneration, self.sessionId == owner, token != nil else { return true }
             // Parking on the menu sends choice 0 and answers {"closed":true}.
             if responseClosed(data) {
                 await finishMenuUnlink()
@@ -1035,6 +1049,7 @@ final class IMSession: ObservableObject {
                 : "Live. Full transcript while the app is open."
             return true
         } catch {
+            guard screen == screenGeneration, self.sessionId == owner else { return true }
             if token == nil {
                 return true
             }
@@ -1042,9 +1057,7 @@ final class IMSession: ObservableObject {
                 menuExit = false
             }
             if noteNotConnected(error) {
-                Task { @MainActor in
-                    await reconnectDetached(bypassBackoff: false)
-                }
+                stopLive()
                 return false
             }
             status = failureMessage(error)
@@ -1158,14 +1171,16 @@ final class IMSession: ObservableObject {
 
     func sceneBecameActive() async {
         guard token != nil, sessionId != nil else { return }
-        // Returning to the app is one reconnect attempt, not a poll tick.
+        // Returning to the app refreshes the scrollback. It does not log in.
         outageLatched = false
         if isDetached {
-            // The saved session is still dead. Re-login before unparking it.
-            // Unpark on a closed MUD only fails and leaves the command bar up.
-            await autoPasswordLogin(bypassBackoff: true)
-            notePrefsSession()
-            return
+            await catchUp()
+            // Still detached: the banner stays and polling stays stopped.
+            // A since that found the MUD attached again falls through and goes live.
+            guard isDetached == false, token != nil, sessionId != nil else {
+                notePrefsSession()
+                return
+            }
         }
         await setParked(false)
         // A menu park may have closed the session while this was waiting.
@@ -1233,9 +1248,10 @@ final class IMSession: ObservableObject {
             stopLive()
             await handleClosedSession()
         case .detached:
-            // Keep polling. A failed re-login stays on the scrollback and waits
-            // out its backoff instead of dropping the bearer.
-            await autoPasswordLogin()
+            // Scrollback stays. Stop the poll so a downed game is not retried
+            // in the background. Reconnect opens the login screen.
+            stopLive()
+            return
         case .rejected:
             stopLive()
             _ = await handleRejectedSession(thenLogin: true)
@@ -1634,8 +1650,8 @@ final class IMSession: ObservableObject {
         await PushRegistration.flush(session: self)
     }
 
-    /// One automatic re-login per failed resume that is not a detached restore.
-    /// A detached session keeps its bearer and retries with backoff.
+    /// Entering a detached session after the player taps Log in.
+    /// Launch, return, and the poll do not call this.
     private func autoPasswordLogin(bypassBackoff: Bool = false) async {
         if isDetached {
             await reconnectDetached(bypassBackoff: bypassBackoff)
@@ -1653,15 +1669,48 @@ final class IMSession: ObservableObject {
         }
     }
 
-    /// Reconnect button. One login, even while the poll is waiting out a backoff.
-    func reconnect() async {
-        await reconnectDetached(bypassBackoff: true)
+    /// Reconnect banner. Stops polling and opens the login screen so any
+    /// character can be chosen. The Keychain bearer stays, and the scrollback
+    /// stays in memory for the next login. This does not enter the game.
+    func reconnect() {
+        let keepName = (character ?? name).trimmingCharacters(in: .whitespacesAndNewlines)
+        let keepPassword = resolvedPassword(for: keepName)
+        stopLive()
+        screenGeneration += 1
+        reconnectInFlight = false
+        reconnecting = false
+        if keepName.isEmpty == false {
+            assignNameFromApp(keepName)
+            savedName = keepName
+        }
+        if keepPassword.isEmpty == false {
+            password = keepPassword
+        }
+        // Write the bearer before clearing the in-memory copy. A later Log in
+        // can resume this scrollback. Other characters' tokens are not dropped.
+        persistAccount()
+        token = nil
+        sessionId = nil
+        choosingCharacter = false
+        characterPickerPresented = false
+        characterPickerLocked = false
+        addingCharacter = false
+        atMenu = false
+        menuBusy = false
+        menuExit = false
+        characterDeleteActive = false
+        clearDetached()
+        let tokenSaved = keepName.isEmpty == false
+            && SessionSecrets.get(SessionSecrets.slot(SessionSecrets.Account.token, keepName)) != nil
+        let sessionSaved = keepName.isEmpty == false
+            && SessionSecrets.get(SessionSecrets.slot(SessionSecrets.Account.sessionId, keepName)) != nil
+        savedTokenAvailable = tokenSaved && sessionSaved
+        notePrefsSession()
+        status = "Log in to reconnect."
     }
 
     /// Posts `/v1/login` for the on-screen detached session.
-    /// The poll honors `reconnectNotBefore`. A tap, `sceneBecameActive`, and a
-    /// character switch pass `bypassBackoff` so a wizlock lifting is not stuck
-    /// behind the timer. Overlapping calls share one in-flight login.
+    /// Only an explicit Log in reaches this. Overlapping calls share one attempt.
     private func reconnectDetached(bypassBackoff: Bool) async {
         guard isDetached else { return }
         guard token != nil, sessionId != nil else { return }
@@ -1703,12 +1752,11 @@ final class IMSession: ObservableObject {
         await passwordLogin()
         guard generation == screenGeneration else { return }
         if isDetached {
+            // Stay on the scrollback. The poll must not retry the login.
             reconnectAttempt += 1
             let delay = min(30.0, pow(2.0, Double(min(reconnectAttempt, 5))))
             reconnectNotBefore = Date().addingTimeInterval(delay)
-            if token != nil, pollTask == nil, inForeground, desiredParked == false {
-                startLive()
-            }
+            stopLive()
         } else {
             reconnectAttempt = 0
             reconnectNotBefore = .distantPast
@@ -2033,6 +2081,7 @@ final class IMSession: ObservableObject {
         exitScan.reset()
         // A replaced buffer is not the tail of a live partial line.
         canonicalCarry = ""
+        resetColourCarry()
         var shown: [LineDTO] = []
         var maxSeq: Int64 = 0
         for line in incoming {
@@ -2040,7 +2089,9 @@ final class IMSession: ObservableObject {
             if line.seq > maxSeq {
                 maxSeq = line.seq
             }
-            guard let shownLine = presentable(line, live: false, adoptDeath: false) else { continue }
+            let shownLine = presentable(line, live: false, adoptDeath: false)
+            absorbColour(raw: line, shown: shownLine)
+            guard let shownLine else { continue }
             exitScan.consume(textForExitScan(line, shown: shownLine))
             shown.append(shownLine)
         }
@@ -2077,16 +2128,20 @@ final class IMSession: ObservableObject {
             // or a later poll can repeat the death lines. Header changes still
             // run; the scroll does not gain a second copy.
             let fresh = line.seq > lastSeq
+            let shownLine = presentable(
+                line,
+                live: fresh,
+                adoptDeath: fresh && adoptDeath
+            )
             if fresh {
                 // A repeated seq is not the next chunk of a split line.
                 noteCanonicalName(line.text)
                 lastSeq = line.seq
+                // Colour is walked on the raw line, including a prompt-only
+                // line that `presentable` does not show.
+                absorbColour(raw: line, shown: shownLine)
             }
-            guard let shownLine = presentable(
-                line,
-                live: fresh,
-                adoptDeath: fresh && adoptDeath
-            ) else { continue }
+            guard let shownLine else { continue }
             if fresh {
                 // Exits are read with the prompt removed, which is the stored
                 // line while Show HMV in scrollback is off. A repeated seq is
@@ -2132,6 +2187,7 @@ final class IMSession: ObservableObject {
     /// `knownChanged` skips the element walk when the caller already proved the
     /// arrays differ. Line text is not compared or rewritten here.
     private func publishLines(_ next: [LineDTO], animatedScroll: Bool, knownChanged: Bool = false) {
+        pruneColourStarts(to: next)
         if knownChanged == false, next == lines { return }
         if animatedScroll, let separatorID = revealSeparatorID(previous: lines, next: next),
            separatorID != resumeSeparatorID {
@@ -2564,6 +2620,36 @@ final class IMSession: ObservableObject {
             index = next
         }
         return raw.endIndex
+    }
+
+    /// Drops the carried SGR. The next replace walks every raw line again.
+    private func resetColourCarry() {
+        colourCarry = .initial
+        if colourStarts.isEmpty == false {
+            colourStarts = [:]
+        }
+    }
+
+    /// Advances through `raw` even when that line is not shown. A visible row
+    /// records the SGR at the start of its text. The stored bytes are not changed.
+    private func absorbColour(raw: LineDTO, shown: LineDTO?) {
+        let start = colourCarry
+        colourCarry = Ansi.endingState(parsing: raw.text, starting: start)
+        guard let shown, shown.isServerLine else { return }
+        colourStarts[shown.id] = start
+    }
+
+    /// Forgets starts for rows the cap dropped. Surviving rows keep the start
+    /// they were given, which already includes prompts that were not shown.
+    private func pruneColourStarts(to lines: [LineDTO]) {
+        guard colourStarts.isEmpty == false else { return }
+        var used = Set<String>()
+        used.reserveCapacity(lines.count)
+        for line in lines where line.isServerLine {
+            used.insert(line.id)
+        }
+        guard used.count != colourStarts.count else { return }
+        colourStarts = colourStarts.filter { used.contains($0.key) }
     }
 
     /// Drops the color question and, while Show HMV in scrollback is off, a
@@ -3053,13 +3139,13 @@ final class IMSession: ObservableObject {
     }
 
     /// `/input`. A `409` `not_connected` or a legacy `500` `not connected` drops
-    /// the command bar, shows the reconnect banner, and starts one re-login.
+    /// the command bar and shows the reconnect banner. It does not log in.
     private func postInput(_ text: String) async throws -> Data {
         do {
             return try await post("/input", ["text": text])
         } catch {
             guard noteNotConnected(error) else { throw error }
-            await reconnectDetached(bypassBackoff: false)
+            stopLive()
             throw NotConnected()
         }
     }
@@ -3086,7 +3172,8 @@ final class IMSession: ObservableObject {
     }
 
     /// `event: disconnected` on the live stream. Inserts the gap row the since
-    /// path already uses, then re-login. Game lines are not rewritten.
+    /// path already uses, then stops polling. Game lines are not rewritten.
+    /// Reconnect opens the login screen; this does not enter the game.
     private func noteStreamDisconnected(_ payload: String) {
         var reason: String?
         var disconnectedAt: Int64?
@@ -3106,9 +3193,7 @@ final class IMSession: ObservableObject {
             publishLines(next, animatedScroll: false)
         }
         markDetached(reason: reason)
-        Task { @MainActor in
-            await self.reconnectDetached(bypassBackoff: false)
-        }
+        stopLive()
     }
 
     /// Where a login or since body left the character when `menu` and `state` are absent.
@@ -3437,9 +3522,13 @@ final class IMSession: ObservableObject {
 
     /// Menu quit, or park while the menu is up (`{"closed":true}`).
     /// Only this character is logged out. Anyone else stays connected.
+    /// Quit always returns to the name and password screen.
     private func finishMenuUnlink() async {
         menuExit = false
-        await retireActiveCharacter(statusMessage: "Unlinked. The MUD session is closed.")
+        await retireActiveCharacter(
+            statusMessage: "Unlinked. The MUD session is closed.",
+            toLoginScreen: true
+        )
     }
 
     /// Playing sessions still reattach. A close while the menu is up, or a quit
@@ -3475,10 +3564,12 @@ final class IMSession: ObservableObject {
         }
         forgetActiveToken()
         if thenLogin {
-            await autoPasswordLogin()
-        } else if rosterNames.isEmpty == false {
+            // Launch and the poll stop here. Do not log in, and do not open
+            // whoever else is still saved.
             await showRemainingOrLogin(statusMessage: "That character's session ended.")
+            return true
         }
+        // Explicit Log in falls through to a password login. The picker stays down.
         return false
     }
 
@@ -3961,8 +4052,15 @@ final class IMSession: ObservableObject {
         characterPickerPresented = false
         addingCharacter = false
         install(slot)
+        let screen = screenGeneration
         beginReentry()
         let outcome = await fetchSince(adoptDeath: false)
+        // A newer switch, unlink, or quit owns the screen. Do not retire them
+        // or unpark the character this call already left.
+        guard screen == screenGeneration else {
+            cancelReentry()
+            return
+        }
         switch outcome {
         case .superseded:
             // Another switch or a background stop owns the screen now.
@@ -3986,7 +4084,8 @@ final class IMSession: ObservableObject {
             await showRemainingOrLogin(statusMessage: "That character's session ended.")
             return
         case .detached:
-            await autoPasswordLogin(bypassBackoff: true)
+            // Their scrollback stays up, with Reconnect. Do not enter the game.
+            stopLive()
             return
         case .outage(let kind):
             reportOutage(kind)
@@ -3994,15 +4093,16 @@ final class IMSession: ObservableObject {
             break
         }
         if isDetached {
-            await autoPasswordLogin(bypassBackoff: true)
+            stopLive()
             return
         }
-        guard token != nil else { return }
+        guard token != nil, screen == screenGeneration else { return }
         persistAccount()
         await claimActive()
+        guard screen == screenGeneration else { return }
         let foreground = inForeground
         await setParked(foreground ? false : true)
-        guard token != nil else { return }
+        guard token != nil, screen == screenGeneration else { return }
         if foreground, desiredParked == false {
             startLive()
         }
@@ -4012,6 +4112,7 @@ final class IMSession: ObservableObject {
             status = "Playing as \(character)"
         }
         await PushRegistration.flush(session: self)
+        guard screen == screenGeneration else { return }
         notePrefsSession()
     }
 
@@ -4141,7 +4242,9 @@ final class IMSession: ObservableObject {
             liveDeathEpoch: liveDeathEpoch,
             menuDeathEpoch: menuDeathEpoch,
             detached: isDetached,
-            detachReason: detachReason
+            detachReason: detachReason,
+            colourCarry: colourCarry,
+            lineColourStarts: colourStarts
         )
         rememberCharacter(character)
     }
@@ -4171,6 +4274,8 @@ final class IMSession: ObservableObject {
         token = slot.token
         sessionId = slot.sessionId
         character = slot.name
+        colourCarry = slot.colourCarry
+        colourStarts = slot.lineColourStarts
         lines = slot.lines
         lastSeq = slot.lastSeq
         // Nil vitals means this character has no prompt yet. Do not keep the
@@ -4237,8 +4342,11 @@ final class IMSession: ObservableObject {
     }
 
     /// The on-screen character's MUD session is already closed. Someone else may still be logged in.
-    private func retireActiveCharacter(statusMessage: String) async {
+    /// Their tokens stay. Nobody is installed in their place.
+    /// `toLoginScreen` is Quit: the name and password screen, even when others remain.
+    private func retireActiveCharacter(statusMessage: String, toLoginScreen: Bool = false) async {
         screenGeneration += 1
+        let screen = screenGeneration
         clearDetached()
         characterDeleteActive = false
         characterDeleteSent = false
@@ -4261,6 +4369,7 @@ final class IMSession: ObservableObject {
         SessionSecrets.set(nil, account: SessionSecrets.Account.token)
         SessionSecrets.set(nil, account: SessionSecrets.Account.sessionId)
         lines = []
+        resetColourCarry()
         forgetRoomExits()
         lastSeq = 0
         atMenu = false
@@ -4273,14 +4382,9 @@ final class IMSession: ObservableObject {
         headerSeq = 0
         hilitedWord = nil
         let remaining = rosterNames
-        if remaining.isEmpty == false {
-            choosingCharacter = true
-        }
         token = nil
         sessionId = nil
-        savedTokenAvailable = remaining.isEmpty == false
-        notePrefsSession()
-        if remaining.isEmpty {
+        if toLoginScreen || remaining.isEmpty {
             character = nil
             choosingCharacter = false
             characterPickerPresented = false
@@ -4288,22 +4392,28 @@ final class IMSession: ObservableObject {
             addingCharacter = false
             defaults.removeObject(forKey: StoreKey.character)
             defaults.removeObject(forKey: RosterKey.active)
-            zeroLocalBadge()
+            if remaining.isEmpty {
+                zeroLocalBadge()
+            }
+            savedTokenAvailable = false
+            notePrefsSession()
             status = statusMessage
             return
         }
-        if remaining.count == 1 {
-            await switchToCharacter(remaining[0])
-            return
-        }
+        // Picker with nobody selected. Do not install the one character left.
+        choosingCharacter = true
         character = nil
+        savedTokenAvailable = true
+        notePrefsSession()
         characterPickerLocked = true
         characterPickerPresented = true
         status = "Choose a character."
+        guard screen == screenGeneration else { return }
         await refreshDeviceCharacters()
     }
 
     private func showRemainingOrLogin(statusMessage: String) async {
+        let screen = screenGeneration
         let remaining = rosterNames
         if remaining.isEmpty {
             character = nil
@@ -4318,11 +4428,8 @@ final class IMSession: ObservableObject {
             status = statusMessage
             return
         }
+        // Nobody is selected, including when only one character is still saved.
         choosingCharacter = true
-        if remaining.count == 1 {
-            await switchToCharacter(remaining[0])
-            return
-        }
         character = nil
         token = nil
         sessionId = nil
@@ -4330,6 +4437,7 @@ final class IMSession: ObservableObject {
         characterPickerLocked = true
         characterPickerPresented = true
         status = "Choose a character."
+        guard screen == screenGeneration else { return }
         await refreshDeviceCharacters()
     }
 

@@ -159,6 +159,8 @@ private enum CommandSeparator {
 /// buffer is not reparsed on scroll: only a changed suffix is scanned, and a
 /// separator passes the previous colour through. Surviving ids keep the end
 /// state they were shown with, so trimming the cap does not recolour them.
+/// `starts` is the SGR at the beginning of each visible line, walked through
+/// raw lines that were not shown (a prompt-only reset). Line text is not rewritten.
 private final class ColourCarryCache {
     private struct Entry {
         var id: String
@@ -173,9 +175,9 @@ private final class ColourCarryCache {
     /// is replaced. A scroll frame then matches and does no work.
     private var held: [LineDTO] = []
 
-    func prepare(_ lines: [LineDTO]) {
+    func prepare(_ lines: [LineDTO], starts: [String: Ansi.State]) {
         if sameStorage(lines, held) { return }
-        rebuild(lines)
+        rebuild(lines, starts: starts)
         held = lines
     }
 
@@ -203,7 +205,7 @@ private final class ColourCarryCache {
         line.isSeparator ? 0 : line.text.hashValue
     }
 
-    private func rebuild(_ lines: [LineDTO]) {
+    private func rebuild(_ lines: [LineDTO], starts: [String: Ansi.State]) {
         let old = entries
         var indexByID: [String: Int] = [:]
         indexByID.reserveCapacity(old.count)
@@ -211,63 +213,77 @@ private final class ColourCarryCache {
             indexByID[entry.id] = offset
         }
 
+        func resolved(_ line: LineDTO, chained: Ansi.State) -> Ansi.State {
+            if line.isSeparator { return chained }
+            return starts[line.id] ?? chained
+        }
+
         var result: [Entry] = []
         result.reserveCapacity(lines.count)
         var index = 0
+        var chained = Ansi.State.initial
         let prefix = min(old.count, lines.count)
         while index < prefix,
               old[index].id == lines[index].id,
               old[index].signature == signature(lines[index]) {
+            let expected = resolved(lines[index], chained: chained)
+            if old[index].start != expected { break }
             result.append(old[index])
+            chained = old[index].end
             index += 1
         }
 
         // A deleted prefix (the cap, dropped a chunk at a time) leaves a suffix
-        // whose ids are already cached. Keep those end states; they already
-        // include the colour of the lines that fell off.
+        // whose ids are already cached. Keep those end states when the start
+        // colour still matches. A reset on a prompt that was not shown is
+        // already in that stored start.
         if index < lines.count,
            let pos = indexByID[lines[index].id], pos >= index,
-           old[pos].signature == signature(lines[index]) {
+           old[pos].signature == signature(lines[index]),
+           old[pos].start == resolved(lines[index], chained: chained) {
             var oldCursor = pos
             while index < lines.count, oldCursor < old.count,
                   lines[index].id == old[oldCursor].id,
-                  old[oldCursor].signature == signature(lines[index]) {
+                  old[oldCursor].signature == signature(lines[index]),
+                  old[oldCursor].start == resolved(lines[index], chained: chained) {
                 result.append(old[oldCursor])
+                chained = old[oldCursor].end
                 oldCursor += 1
                 index += 1
             }
         }
 
-        var state = result.last?.end ?? Ansi.State.initial
         while index < lines.count {
+            let start = resolved(lines[index], chained: chained)
             if let pos = indexByID[lines[index].id],
                old[pos].signature == signature(lines[index]),
-               old[pos].start == state {
+               old[pos].start == start {
                 var oldCursor = pos
                 while index < lines.count, oldCursor < old.count,
                       lines[index].id == old[oldCursor].id,
-                      old[oldCursor].signature == signature(lines[index]),
-                      old[oldCursor].start == state {
+                      old[oldCursor].signature == signature(lines[index]) {
+                    let rowStart = resolved(lines[index], chained: chained)
+                    if old[oldCursor].start != rowStart { break }
                     result.append(old[oldCursor])
-                    state = old[oldCursor].end
+                    chained = old[oldCursor].end
                     oldCursor += 1
                     index += 1
                 }
                 continue
             }
-            let entry = makeEntry(lines[index], start: state)
+            let entry = makeEntry(lines[index], start: start)
             result.append(entry)
-            state = entry.end
+            chained = entry.end
             index += 1
         }
 
         entries = result
-        var starts: [String: Ansi.State] = [:]
-        starts.reserveCapacity(result.count)
+        var mapped: [String: Ansi.State] = [:]
+        mapped.reserveCapacity(result.count)
         for entry in result {
-            starts[entry.id] = entry.start
+            mapped[entry.id] = entry.start
         }
-        startByID = starts
+        startByID = mapped
     }
 
     private func makeEntry(_ line: LineDTO, start: Ansi.State) -> Entry {
@@ -347,9 +363,10 @@ private final class TranscriptDocumentStore {
         width: CGFloat,
         enlargeCommunication: Bool,
         matrix: Bool,
-        carry: ColourCarryCache
+        carry: ColourCarryCache,
+        colourStarts: [String: Ansi.State]
     ) -> TranscriptEdit? {
-        carry.prepare(lines)
+        carry.prepare(lines, starts: colourStarts)
         let columns = enlargeCommunication
             ? transcriptColumns(forFontSize: fontSize + CommunicationLine.portraitBoost, width: width)
             : terminalColumns
@@ -1228,6 +1245,9 @@ private final class TranscriptHost: UIView {
 
 private struct TranscriptLog: UIViewRepresentable {
     var lines: [LineDTO]
+    /// SGR at the start of each visible line, including resets that arrived on
+    /// a prompt-only line that is not in `lines`.
+    var colourStarts: [String: Ansi.State]
     /// On-screen character. The text view is reused across switches.
     var sessionKey: String
     var scrollToken: Int
@@ -1325,6 +1345,7 @@ private struct TranscriptLog: UIViewRepresentable {
         coordinator.revealPending = revealPending
         coordinator.resumeSeparatorID = resumeSeparatorID
         coordinator.lines = lines
+        coordinator.colourStarts = colourStarts
         coordinator.noteSession(sessionKey)
         let splashEnded = coordinator.launchSplashVisible && launchSplashVisible == false
         coordinator.launchSplashVisible = launchSplashVisible
@@ -1390,6 +1411,7 @@ private struct TranscriptLog: UIViewRepresentable {
         let store = TranscriptDocumentStore()
         let carry = ColourCarryCache()
         var lines: [LineDTO] = []
+        var colourStarts: [String: Ansi.State] = [:]
         var onNearBottom: (Bool) -> Void = { _ in }
         var onRevealFinished: (String) -> Void = { _ in }
         var onHilitedWord: (String?) -> Void = { _ in }
@@ -1794,7 +1816,8 @@ private struct TranscriptLog: UIViewRepresentable {
                 width: textView.bounds.width,
                 enlargeCommunication: portrait,
                 matrix: matrix,
-                carry: carry
+                carry: carry,
+                colourStarts: colourStarts
             ) else { return }
             apply(edit, to: textView)
             if followNewSession {
@@ -3168,6 +3191,7 @@ struct TranscriptView: View {
             ZStack {
                 TranscriptLog(
                     lines: session.lines,
+                    colourStarts: session.colourStarts,
                     sessionKey: session.character ?? "",
                     scrollToken: scrollToken,
                     topBarHeight: topBarHeight,
@@ -3465,8 +3489,40 @@ struct TranscriptView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                     .layoutPriority(2)
+            } else if let position = positionCaption(session.vitals) {
+                Text(position)
+                    .font(.system(size: statusLinePointSize, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color(white: 0.62).matrix)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
             }
         }
+    }
+
+    /// Resting, sitting, or sleeping from the latest prompt. A short `on …`
+    /// furniture phrase is kept when it is only words. Standing, fighting, and
+    /// a downed alarm return nil so the red alarm can take this spot.
+    /// The prompt text in the transcript is not rewritten.
+    private func positionCaption(_ vitals: HMVPrompt.Vitals?) -> String? {
+        guard let vitals, vitals.alarm == nil else { return nil }
+        guard let condition = vitals.condition?.trimmingCharacters(in: .whitespacesAndNewlines),
+              condition.isEmpty == false else { return nil }
+        let folded = condition.lowercased()
+        let positions = ["sleeping", "sitting", "resting"]
+        guard let position = positions.first(where: { word in
+            folded.range(of: "\\b\(word)\\b", options: .regularExpression) != nil
+        }),
+              let range = folded.range(of: "\\b\(position)\\b", options: .regularExpression) else { return nil }
+        let tail = folded[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard tail.isEmpty == false else { return position }
+        let clean = tail.count <= 32
+            && tail.hasPrefix("on ")
+            && tail.allSatisfy { character in
+                character.isLetter || character.isWhitespace || character == "'" || character == "-"
+            }
+        guard clean else { return position }
+        return position + " " + tail
     }
 
     /// Tap target for the switcher. With nobody selected after Unlink, it reads "Choose".
@@ -4178,8 +4234,8 @@ struct TranscriptView: View {
 
 /// Shown in place of the command bar while the MUD is not attached.
 /// The scrollback above it is the saved transcript, unchanged.
-/// Reconnect posts login again. With no saved password that returns to the
-/// login form without Unlink.
+/// Reconnect opens the login screen so any character can be chosen.
+/// It does not enter the game.
 private struct ReconnectBanner: View {
     @EnvironmentObject private var session: IMSession
     @ObservedObject private var matrixMode = MatrixMode.shared
@@ -4192,7 +4248,7 @@ private struct ReconnectBanner: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
             Button {
-                Task { await session.reconnect() }
+                session.reconnect()
             } label: {
                 HStack(spacing: 8) {
                     Text("Reconnect")
@@ -4291,47 +4347,49 @@ private struct GameMenuPanel: View {
 
     private var choices: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Button {
+            menuButton("Enter the game", showsProgress: session.menuBusy) {
                 Task { await session.chooseMenu("1") }
-            } label: {
-                HStack(spacing: 8) {
-                    Text("Enter the game")
-                    if session.menuBusy {
-                        ProgressView()
-                    }
-                }
-                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Color(white: 0.28))
-            .matrixProminentText()
-            Button("Change password") {
+            menuButton("Change password") {
                 passwordError = nil
                 changingPassword = true
             }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Quit") {
+            menuButton("Quit") {
                 Task { await session.chooseMenu("0") }
             }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityLabel("Quit")
             if session.menuOffersCharacterDelete {
-                Button {
+                menuButton("Delete character", destructive: true) {
                     deleteError = nil
                     confirmingDelete = true
                     session.beginCharacterDelete()
-                } label: {
-                    Text("Delete character")
-                        .foregroundStyle(Color.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("Delete character")
             }
         }
         .disabled(session.menuBusy)
+    }
+
+    /// One welcome-menu choice, the same prominent button as Enter the game.
+    /// Delete is red. The label is the game's choice, not rewritten server text.
+    private func menuButton(
+        _ title: String,
+        showsProgress: Bool = false,
+        destructive: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(title)
+                if showsProgress {
+                    ProgressView()
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(destructive ? Color.red : Color(white: 0.28))
+        .matrixProminentText()
     }
 
     /// Current, new, and confirm. Each row reuses `RevealableSecureField`
