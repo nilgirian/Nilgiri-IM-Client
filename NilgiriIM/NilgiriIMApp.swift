@@ -56,10 +56,33 @@ struct NilgiriIMApp: App {
                     .animation(.easeOut(duration: 0.35), value: showLaunchSplash)
                     .allowsHitTesting(showLaunchSplash)
                 }
+                .alert(
+                    session.appStoreUpdate.map { "Version \($0.version) is available on the App Store." } ?? "",
+                    isPresented: Binding(
+                        get: { session.appStoreUpdate != nil },
+                        set: { shown in
+                            if shown == false {
+                                session.appStoreAlertDidDismiss()
+                            }
+                        }
+                    )
+                ) {
+                    Button("Update") {
+                        session.openAppStoreUpdate()
+                    }
+                    Button("OK", role: .cancel) {
+                        session.acknowledgeAppStoreUpdate()
+                    }
+                }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 clearDeliveredNotificationsAndBadge(session)
+                // Login and creation are not the transcript, so they never reach
+                // `sceneBecameActive`. Returning here still checks the store.
+                Task { @MainActor in
+                    session.checkAppStoreVersionIfDue()
+                }
             }
         }
     }
@@ -230,7 +253,7 @@ struct RootView: View {
                 get: { session.updateMessage != nil },
                 set: { shown in
                     if shown == false {
-                        session.acknowledgeUpdateMessage()
+                        session.updateMessageAlertDidDismiss()
                     }
                 }
             )

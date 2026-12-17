@@ -10,6 +10,13 @@ struct ProgressPulse: Equatable {
     let messages: [String]
 }
 
+/// The App Store listing is newer than this build. Nil hides the alert.
+/// `pageURL` is always https.
+struct AppStoreUpdateNotice: Equatable {
+    let version: String
+    let pageURL: URL
+}
+
 /// Wakes one poll sleep when the event stream attaches or drops.
 /// `wake` can run on any thread and is safe to call more than once.
 private final class PollSleeper: @unchecked Sendable {
@@ -94,8 +101,30 @@ final class IMSession: ObservableObject {
     /// Server sentence when this build's version differs. Nil hides the alert.
     /// Set once from a successful login. OK clears it. Login does not wait on it.
     @Published var updateMessage: String?
+    /// App Store listing is newer than this build. Nil hides the alert.
+    /// Checked at launch and on return to the foreground, at most once a day
+    /// after a lookup that actually returned a version. Login does not wait on it.
+    @Published var appStoreUpdate: AppStoreUpdateNotice?
     /// After the first alert, since polling stays quiet until a new attempt or a success.
     private var outageLatched = false
+    /// The player closed an update alert this launch. Another one is not stacked on it.
+    private var updateNoticeDismissed = false
+    /// An update alert has already been on screen this launch.
+    /// The other source does not follow it, including after this one is cleared.
+    private var updateNoticePresented = false
+    /// Store listing waiting for the outage alert to leave. Not on screen yet.
+    private var pendingAppStore: AppStoreUpdateNotice?
+    /// Server sentence waiting for the outage alert to leave.
+    private var pendingServerMessage: String?
+    /// Lookup in flight. Launch and foreground share this so the requests do not overlap.
+    private var appStoreLookupInFlight = false
+    /// The outage path hid this alert. The binding's dismiss is not the player's OK,
+    /// including when that dismiss arrives after the notice is shown again.
+    private var suppressAppStoreDismiss = false
+    private var suppressServerUpdateDismiss = false
+    /// https page from the listing that raised the alert. Kept after OK so Update
+    /// can still open it if the alert clears the notice first.
+    private var appStoreUpdatePage: URL?
     /// Retry dismisses the alert before the new attempt finishes. That dismiss must
     /// not clear an alert the attempt just raised.
     private var suppressOutageDismiss = false
@@ -320,6 +349,8 @@ final class IMSession: ObservableObject {
         static let hmvName = "im.hmvName"
         /// Draft id while creation is open. Cleared on finish and on cancel.
         static let createCID = "createCID"
+        /// Unix time of the last iTunes lookup that returned a version.
+        static let appStoreCheckedAt = "im.appStoreCheckedAt"
     }
 
     private enum RosterKey {
@@ -521,6 +552,8 @@ final class IMSession: ObservableObject {
     }
 
     func restoreOnLaunch() async {
+        // The scene phase does not emit the initial `.active`, so launch checks here.
+        checkAppStoreVersionIfDue()
         guard didRestore == false else { return }
         didRestore = true
         discardOrphanedCreation()
@@ -596,18 +629,114 @@ final class IMSession: ObservableObject {
             return
         }
         outageAlert = nil
+        scheduleDeferredUpdateNotice()
     }
 
-    /// OK on the version notice. The session is already open. This does not log out.
+    /// OK on the server version notice. The session is already open. This does not log out.
+    /// A later App Store alert is not stacked on top in the same launch.
     func acknowledgeUpdateMessage() {
         updateMessage = nil
+        pendingAppStore = nil
+        pendingServerMessage = nil
+        updateNoticeDismissed = true
     }
 
     /// One notice per successful login. A missing or blank sentence hides the alert.
     /// Assigning this does not wait, and it does not refuse the session.
+    /// The words are the server's, trimmed only. An App Store alert already
+    /// shown or waiting, or one the player already closed, keeps this one off.
     private func noteUpdateMessage(_ message: String?) {
         let trimmed = message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        updateMessage = trimmed.isEmpty ? nil : trimmed
+        if trimmed.isEmpty {
+            pendingServerMessage = nil
+            updateMessage = nil
+            return
+        }
+        if updateNoticeDismissed || appStoreUpdate != nil || pendingAppStore != nil {
+            return
+        }
+        // The server alert is already up. A newer sentence replaces the text.
+        if updateMessage != nil {
+            updateMessage = trimmed
+            return
+        }
+        if updateNoticePresented {
+            return
+        }
+        if outageAlert != nil {
+            pendingServerMessage = trimmed
+            return
+        }
+        pendingServerMessage = nil
+        updateMessage = trimmed
+        updateNoticePresented = true
+    }
+
+    /// The outage alert is up, so an update alert must not sit on top of it.
+    /// The same notice is shown again once the outage is gone, unless the player
+    /// already closed an update alert this launch.
+    private func stashUpdateNoticeForOutage() {
+        if let notice = appStoreUpdate {
+            pendingAppStore = notice
+            suppressAppStoreDismiss = true
+            appStoreUpdate = nil
+            return
+        }
+        if let message = updateMessage, message.isEmpty == false {
+            pendingServerMessage = message
+            suppressServerUpdateDismiss = true
+            updateMessage = nil
+        }
+    }
+
+    /// The alert binding flipped to hidden. Hiding for an outage is not OK.
+    func appStoreAlertDidDismiss() {
+        if suppressAppStoreDismiss {
+            suppressAppStoreDismiss = false
+            return
+        }
+        guard appStoreUpdate != nil else { return }
+        acknowledgeAppStoreUpdate()
+    }
+
+    /// The server-sentence alert binding flipped to hidden. Hiding for an outage is not OK.
+    func updateMessageAlertDidDismiss() {
+        if suppressServerUpdateDismiss {
+            suppressServerUpdateDismiss = false
+            return
+        }
+        guard updateMessage != nil else { return }
+        acknowledgeUpdateMessage()
+    }
+
+    /// After the outage dialog finishes dismissing. Presenting in the same
+    /// turn drops the next alert, so this waits briefly.
+    private func scheduleDeferredUpdateNotice() {
+        let waiting = pendingAppStore != nil || (pendingServerMessage?.isEmpty == false)
+        guard waiting else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            self.flushDeferredUpdateNotice()
+        }
+    }
+
+    private func flushDeferredUpdateNotice() {
+        if updateNoticeDismissed {
+            pendingAppStore = nil
+            pendingServerMessage = nil
+            return
+        }
+        guard outageAlert == nil else { return }
+        guard appStoreUpdate == nil, updateMessage == nil else { return }
+        if let notice = pendingAppStore {
+            publishAppStoreUpdate(notice)
+            return
+        }
+        if let message = pendingServerMessage, message.isEmpty == false {
+            pendingServerMessage = nil
+            updateMessage = message
+            updateNoticePresented = true
+        }
     }
 
     /// Retry repeats the request that failed. A stored bearer resumes.
@@ -1170,6 +1299,7 @@ final class IMSession: ObservableObject {
     }
 
     func sceneBecameActive() async {
+        checkAppStoreVersionIfDue()
         guard token != nil, sessionId != nil else { return }
         // Returning to the app refreshes the scrollback. It does not log in.
         outageLatched = false
@@ -1231,6 +1361,7 @@ final class IMSession: ObservableObject {
             didAutoLogin = false
             outageLatched = false
             outageAlert = nil
+            scheduleDeferredUpdateNotice()
             if pendingUnpark && inForeground && desiredParked == false {
                 await setParked(false)
                 if lastParkOK && desiredParked == false {
@@ -1264,6 +1395,148 @@ final class IMSession: ObservableObject {
     /// this as `appVersion`. A missing key is an empty string, which the server ignores.
     private static var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    }
+
+    private static let appStoreLookupURL = URL(string: "https://itunes.apple.com/lookup?id=6826510472")!
+    private static let appStorePageURL = URL(string: "https://apps.apple.com/us/app/nilgiri-im/id6826510472")!
+    /// One successful lookup per day. A failure does not move the timestamp.
+    private static let appStoreCheckInterval: TimeInterval = 24 * 60 * 60
+
+    /// Launch and every return to the foreground. A successful lookup is recorded
+    /// and not repeated for a day. A failure is silent and leaves the timestamp
+    /// alone, so the next foreground can try. This returns immediately.
+    func checkAppStoreVersionIfDue() {
+        guard appStoreLookupInFlight == false else { return }
+        guard inForeground else { return }
+        if defaults.object(forKey: StoreKey.appStoreCheckedAt) != nil {
+            let last = defaults.double(forKey: StoreKey.appStoreCheckedAt)
+            if Date().timeIntervalSince1970 - last < Self.appStoreCheckInterval {
+                return
+            }
+        }
+        appStoreLookupInFlight = true
+        Task { await self.lookupAppStoreVersion() }
+    }
+
+    /// Update on the App Store alert. The page is the lookup's https `trackViewUrl`
+    /// when that was usable, otherwise the Nilgiri IM store page.
+    func openAppStoreUpdate() {
+        let page = appStoreUpdate?.pageURL ?? appStoreUpdatePage ?? Self.appStorePageURL
+        acknowledgeAppStoreUpdate()
+        UIApplication.shared.open(page)
+    }
+
+    /// OK on the App Store alert. The session stays. A server update sentence
+    /// is not stacked on top in the same launch.
+    func acknowledgeAppStoreUpdate() {
+        appStoreUpdate = nil
+        pendingAppStore = nil
+        pendingServerMessage = nil
+        updateNoticeDismissed = true
+    }
+
+    private func lookupAppStoreVersion() async {
+        defer { appStoreLookupInFlight = false }
+        do {
+            var request = URLRequest(url: Self.appStoreLookupURL)
+            request.timeoutInterval = 20
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return
+            }
+            guard let listing = Self.parseAppStoreListing(data) else { return }
+            defaults.set(Date().timeIntervalSince1970, forKey: StoreKey.appStoreCheckedAt)
+            presentAppStoreUpdateIfNewer(listing.version, page: listing.pageURL)
+        } catch {
+            // Offline, timeout, or a bad response. The next foreground tries again.
+        }
+    }
+
+    private struct AppStoreListing {
+        var version: String
+        var pageURL: URL
+    }
+
+    /// `results[0].version`, plus `trackViewUrl` when it is an https URL.
+    /// Anything else is a failed lookup and is not recorded.
+    private static func parseAppStoreListing(_ data: Data) -> AppStoreListing? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        guard let results = root["results"] as? [[String: Any]], let first = results.first else {
+            return nil
+        }
+        guard let rawVersion = first["version"] as? String else { return nil }
+        let version = rawVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard version.isEmpty == false else { return nil }
+        let page = httpsPage(first["trackViewUrl"] as? String) ?? appStorePageURL
+        return AppStoreListing(version: version, pageURL: page)
+    }
+
+    private static func httpsPage(_ raw: String?) -> URL? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              let host = url.host,
+              host.isEmpty == false
+        else { return nil }
+        return url
+    }
+
+    /// Alert only when the store listing is strictly newer. Equal and newer
+    /// local builds (TestFlight, beta, a dev build) are left alone.
+    private func presentAppStoreUpdateIfNewer(_ version: String, page: URL) {
+        guard Self.storeVersionIsNewer(version, than: Self.appVersion) else { return }
+        let notice = AppStoreUpdateNotice(version: version, pageURL: page)
+        appStoreUpdatePage = page
+        guard updateNoticeDismissed == false else { return }
+        if appStoreUpdate != nil || pendingAppStore != nil {
+            return
+        }
+        if updateNoticePresented || updateMessage != nil {
+            return
+        }
+        if outageAlert != nil {
+            pendingAppStore = notice
+            pendingServerMessage = nil
+            return
+        }
+        publishAppStoreUpdate(notice)
+    }
+
+    private func publishAppStoreUpdate(_ notice: AppStoreUpdateNotice) {
+        pendingAppStore = nil
+        pendingServerMessage = nil
+        appStoreUpdatePage = notice.pageURL
+        appStoreUpdate = notice
+        updateNoticePresented = true
+    }
+
+    /// Dot-separated integer components. A missing component is 0, so `1.2`
+    /// and `1.2.0` match, and `1.10.0` is newer than `1.2.0`.
+    private static func storeVersionIsNewer(_ store: String, than installed: String) -> Bool {
+        let storeParts = versionNumbers(store)
+        let installedParts = versionNumbers(installed)
+        let count = max(storeParts.count, installedParts.count)
+        guard count > 0 else { return false }
+        for index in 0..<count {
+            let storePart = index < storeParts.count ? storeParts[index] : 0
+            let installedPart = index < installedParts.count ? installedParts[index] : 0
+            if storePart != installedPart {
+                return storePart > installedPart
+            }
+        }
+        return false
+    }
+
+    private static func versionNumbers(_ version: String) -> [Int] {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty == false else { return [] }
+        return trimmed.split(separator: ".", omittingEmptySubsequences: false).map { part in
+            Int(part.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        }
     }
 
     private func passwordLogin() async {
@@ -1624,6 +1897,8 @@ final class IMSession: ObservableObject {
         status = kind.message
         guard outageAlert == nil else { return }
         outageFollowUp = retry
+        // The outage dialog takes the screen. The update notice comes back after OK.
+        stashUpdateNoticeForOutage()
         outageAlert = kind
     }
 
@@ -1633,6 +1908,7 @@ final class IMSession: ObservableObject {
     private func settleAfterResume(announcement: String) async {
         outageLatched = false
         outageAlert = nil
+        scheduleDeferredUpdateNotice()
         persistAccount()
         await claimActive()
         let foreground = inForeground
