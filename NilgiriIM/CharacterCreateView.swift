@@ -6,12 +6,10 @@ private let creationScreen = Color.black
 
 /// Name and email, then the creation wizard. Descriptions scroll behind the
 /// choice panel. Leaving this screen cancels the creation. Backgrounding
-/// cancels too, except the password step, which stays up while the player
-/// reads the email.
+/// keeps the open creation so the same step is still there on return.
 struct CharacterCreateView: View {
     @EnvironmentObject private var session: IMSession
     @StateObject private var matrixMode = MatrixMode.shared
-    @State private var selectedIndex: Int?
     @State private var textAnswer = ""
     @State private var passwordAnswer = ""
     @FocusState private var passwordFocused: Bool
@@ -173,13 +171,13 @@ struct CharacterCreateView: View {
         .onPreferenceChange(CreatePanelHeightKey.self) { panelHeight = $0 }
         .onPreferenceChange(CreateStepContentHeightKey.self) { stepContentHeight = $0 }
         .onChange(of: session.createStepSerial) { _, _ in
-            selectedIndex = nil
             textAnswer = ""
             passwordAnswer = ""
         }
     }
 
-    /// Label, error, choices or text field, and Next. Description lines stay in the transcript.
+    /// Label, error, and the answer controls. Discrete choices submit on tap.
+    /// Free-text steps keep the field and Next. Description lines stay in the transcript.
     private func stepPanel(_ step: CreateStep, maxHeight: CGFloat) -> some View {
         let fittedHeight: CGFloat? = stepContentHeight > 0 ? min(stepContentHeight, maxHeight) : nil
         return ScrollView {
@@ -203,30 +201,20 @@ struct CharacterCreateView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .submitLabel(.next)
                         .onSubmit { submit(answer(for: step)) }
-                } else {
-                    ForEach(Array(step.choices.enumerated()), id: \.offset) { index, option in
-                        Button {
-                            selectedIndex = index
-                        } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: selectedIndex == index ? "largecircle.fill.circle" : "circle")
-                                Text(option.label)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(selectedIndex == index ? .isSelected : AccessibilityTraits())
+                    Button {
+                        submit(answer(for: step))
+                    } label: {
+                        creationContinueLabel
                     }
+                    .buttonStyle(.borderedProminent)
+                    .tint(Color(white: 0.28))
+                    .matrixProminentText()
+                    .disabled(session.createBusy || answer(for: step).isEmpty)
+                } else if isYesNo(step) {
+                    yesNoButtons(step)
+                } else {
+                    choiceButtons(step)
                 }
-                Button {
-                    submit(answer(for: step))
-                } label: {
-                    creationContinueLabel
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(Color(white: 0.28))
-                .matrixProminentText()
-                .disabled(session.createBusy || answer(for: step).isEmpty)
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -349,6 +337,80 @@ struct CharacterCreateView: View {
         }
     }
 
+    /// Yes and No send immediately. Confirm steps with no options use these.
+    private func isYesNo(_ step: CreateStep) -> Bool {
+        let choices = step.choices
+        guard choices.count == 2 else { return step.isConfirm && choices.isEmpty }
+        let values = Set(choices.map { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        return values == ["yes", "no"]
+    }
+
+    private func yesNoButtons(_ step: CreateStep) -> some View {
+        HStack(spacing: 12) {
+            ForEach(yesNoChoices(step), id: \.value) { option in
+                Button {
+                    submit(option.value)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(yesNoTitle(option))
+                        if session.createBusy {
+                            ProgressView()
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color(white: 0.28))
+                .matrixProminentText()
+                .disabled(session.createBusy)
+            }
+        }
+    }
+
+    /// Other discrete questions. The tap sends that choice; Next is not shown.
+    private func choiceButtons(_ step: CreateStep) -> some View {
+        ForEach(Array(step.choices.enumerated()), id: \.offset) { _, option in
+            Button {
+                submit(option.value)
+            } label: {
+                HStack(spacing: 10) {
+                    Text(option.label)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if session.createBusy {
+                        ProgressView()
+                    }
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+                .background(Color.black.opacity(0.35))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(session.createBusy)
+        }
+    }
+
+    private func yesNoChoices(_ step: CreateStep) -> [CreateOption] {
+        let choices = step.choices
+        if choices.isEmpty {
+            return [
+                CreateOption(value: "yes", label: "Yes"),
+                CreateOption(value: "no", label: "No")
+            ]
+        }
+        let yes = choices.first { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "yes" }
+        let no = choices.first { $0.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "no" }
+        return [yes, no].compactMap { $0 }
+    }
+
+    /// Button chrome. The value sent is still the server's `yes` or `no`.
+    private func yesNoTitle(_ option: CreateOption) -> String {
+        let folded = option.value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if folded == "yes" { return "Yes" }
+        if folded == "no" { return "No" }
+        return option.label
+    }
+
     private func answer(for step: CreateStep) -> String {
         if step.isPassword {
             return passwordAnswer
@@ -356,8 +418,7 @@ struct CharacterCreateView: View {
         if step.isText {
             return textAnswer
         }
-        guard let selectedIndex, step.choices.indices.contains(selectedIndex) else { return "" }
-        return step.choices[selectedIndex].value
+        return ""
     }
 
     private func submit(_ value: String) {

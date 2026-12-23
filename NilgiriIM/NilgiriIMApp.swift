@@ -213,8 +213,10 @@ struct RootView: View {
             syncOrientationLock()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background && session.creating && session.createStep?.isPassword != true {
-                session.cancelCharacterCreation(becauseAppBackgrounded: true)
+            if phase == .background {
+                session.noteCreationBackgrounded()
+            } else if phase == .active {
+                session.noteCreationForegrounded()
             }
         }
         .onChange(of: session.token) { _, _ in
