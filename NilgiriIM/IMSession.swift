@@ -191,8 +191,8 @@ final class IMSession: ObservableObject {
     /// Set when login failed because this name is not a character yet.
     @Published var characterMissing = false
     /// Name/email form, then the creation wizard. The account is not written
-    /// until the server returns a login body. An open creation id is stored
-    /// so a killed app can drop the draft.
+    /// until the server returns a login body. An open creation id and a
+    /// snapshot are stored so backgrounding or a relaunch can resume the draft.
     @Published var creating = false
     @Published var createName = ""
     @Published var createEmail = ""
@@ -349,6 +349,8 @@ final class IMSession: ObservableObject {
         static let hmvName = "im.hmvName"
         /// Draft id while creation is open. Cleared on finish and on cancel.
         static let createCID = "createCID"
+        /// Wizard snapshot so a backgrounded or relaunched creation can resume.
+        static let createSnapshot = "createSnapshot"
         /// Unix time of the last iTunes lookup that returned a version.
         static let appStoreCheckedAt = "im.appStoreCheckedAt"
     }
@@ -556,6 +558,14 @@ final class IMSession: ObservableObject {
         checkAppStoreVersionIfDue()
         guard didRestore == false else { return }
         didRestore = true
+        if restorePersistedCreation() {
+            // Init may have loaded a parked character's bearer. Leave that
+            // Keychain pair in place, but keep it off screen so the wizard
+            // is what RootView shows.
+            token = nil
+            sessionId = nil
+            return
+        }
         discardOrphanedCreation()
         guard token != nil, sessionId != nil else { return }
         busy = true
@@ -778,6 +788,7 @@ final class IMSession: ObservableObject {
         createEmail = ""
         characterMissing = false
         creating = true
+        persistCreationSnapshot()
     }
 
     func startCharacterCreation() async {
@@ -859,11 +870,9 @@ final class IMSession: ObservableObject {
         }
     }
 
-    /// Cancel, the creation screen leaving, or the app backgrounding before the
-    /// password step. DELETE is fire-and-forget. The password step stays up:
-    /// the player has to switch away to read the email.
-    /// `becauseAppBackgrounded` is the scene going to the background. Cancel
-    /// and leaving the screen use the other sentence.
+    /// Cancel, or the creation screen leaving while the app is in front.
+    /// DELETE is fire-and-forget. Backgrounding does not call this: the
+    /// open creation stays so the same step is there on return.
     func cancelCharacterCreation(becauseAppBackgrounded: Bool = false) {
         let cid = createCID
         createGeneration += 1
@@ -879,11 +888,26 @@ final class IMSession: ObservableObject {
     }
 
     /// Safety net when the wizard view goes away while a creation is still open.
-    /// A view removed after the app is already in the background uses that sentence.
+    /// Backgrounding can drop the view without the player leaving creation, so
+    /// that case keeps the draft.
     func abandonCharacterCreationIfNeeded() {
         guard createCID != nil else { return }
-        let leftApp = UIApplication.shared.applicationState == .background
-        cancelCharacterCreation(becauseAppBackgrounded: leftApp)
+        if UIApplication.shared.applicationState == .background { return }
+        cancelCharacterCreation()
+    }
+
+    /// Scene went to the background during creation. Keep the draft and write
+    /// the snapshot so a later launch can put the same step back.
+    func noteCreationBackgrounded() {
+        guard creating else { return }
+        persistCreationSnapshot()
+    }
+
+    /// Scene is active again. The in-memory wizard is still the one that was
+    /// open. A process that was killed is restored from `restoreOnLaunch`.
+    func noteCreationForegrounded() {
+        guard creating else { return }
+        persistCreationSnapshot()
     }
 
     /// Posts the command line. `fallback` is sent only when the field is blank,
@@ -3988,6 +4012,7 @@ final class IMSession: ObservableObject {
         createError = nil
         createBusy = false
         characterMissing = false
+        clearCreationSnapshot()
         assignNameFromApp(nextCharacter)
         if let keptPassword, keptPassword.isEmpty == false {
             password = keptPassword
@@ -4043,6 +4068,7 @@ final class IMSession: ObservableObject {
         createError = nil
         createBusy = false
         characterMissing = false
+        clearCreationSnapshot()
     }
 
     /// Copies a step's info onto the creation transcript, including a password step.
@@ -4081,6 +4107,7 @@ final class IMSession: ObservableObject {
         createStep = step
         createStepSerial += 1
         appendCreateLog(step)
+        persistCreationSnapshot()
     }
 
     /// Keeps the in-memory id and the `createCID` default together.
@@ -4091,10 +4118,100 @@ final class IMSession: ObservableObject {
         } else {
             defaults.removeObject(forKey: StoreKey.createCID)
         }
+        persistCreationSnapshot()
     }
 
-    /// A creation left open when the app died. The stored id is cleared and
-    /// DELETE /v1/create/{cid} is sent without waiting.
+    /// Writes the open wizard so backgrounding or a relaunch can resume it.
+    /// The password the player typed is not stored.
+    private func persistCreationSnapshot() {
+        guard creating else {
+            clearCreationSnapshot()
+            return
+        }
+        var snap: [String: Any] = [
+            "name": createName,
+            "email": createEmail,
+            "log": createLog.map { section -> [String: Any] in
+                var row: [String: Any] = ["lines": section.lines]
+                if let ansi = section.ansiLines {
+                    row["ansiLines"] = ansi
+                }
+                return row
+            }
+        ]
+        if let cid = createCID, cid.isEmpty == false {
+            snap["cid"] = cid
+        }
+        if let greeting = createGreeting {
+            snap["greeting"] = greeting
+        }
+        if let createError, createError.isEmpty == false {
+            snap["createError"] = createError
+        }
+        if let step = createStep {
+            var stepObject: [String: Any] = [
+                "kind": step.kind,
+                "label": step.label,
+                "info": step.info,
+                "options": step.options.map { ["value": $0.value, "label": $0.label] }
+            ]
+            if let ansi = step.infoAnsi {
+                stepObject["infoAnsi"] = ansi
+            }
+            if let error = step.error {
+                stepObject["error"] = error
+            }
+            if let email = step.email {
+                stepObject["email"] = email
+            }
+            snap["step"] = stepObject
+        }
+        if let block = createLogBlock {
+            snap["logBlock"] = block
+        }
+        guard JSONSerialization.isValidJSONObject(snap),
+              let data = try? JSONSerialization.data(withJSONObject: snap) else { return }
+        defaults.set(data, forKey: StoreKey.createSnapshot)
+    }
+
+    /// Puts back a creation that was still open. True when the wizard or the
+    /// name form should stay on screen. The server draft is left in place.
+    private func restorePersistedCreation() -> Bool {
+        guard let data = defaults.data(forKey: StoreKey.createSnapshot),
+              let snap = jsonObject(data) else { return false }
+        creating = true
+        createName = (snap["name"] as? String) ?? ""
+        createEmail = (snap["email"] as? String) ?? ""
+        createGreeting = snap["greeting"] as? String
+        createError = snap["createError"] as? String
+        createBusy = false
+        createPassword = nil
+        if let cid = stringField(snap, "cid") {
+            setCreateCID(cid)
+        }
+        if let stepObject = snap["step"], let step = CreateStep.decodeJSON(stepObject) {
+            createStep = step
+            createStepSerial += 1
+        }
+        if let rows = snap["log"] as? [[String: Any]] {
+            createLog = rows.map { row in
+                CreateLogSection(
+                    lines: (row["lines"] as? [String]) ?? [],
+                    ansiLines: row["ansiLines"] as? [String]
+                )
+            }
+        }
+        createLogBlock = snap["logBlock"] as? [String]
+        persistCreationSnapshot()
+        return creating
+    }
+
+    private func clearCreationSnapshot() {
+        defaults.removeObject(forKey: StoreKey.createSnapshot)
+    }
+
+    /// A creation left open when the app died and no snapshot could restore it.
+    /// The stored id is cleared and DELETE /v1/create/{cid} is sent without waiting.
     private func discardOrphanedCreation() {
         guard let cid = defaults.string(forKey: StoreKey.createCID), cid.isEmpty == false else { return }
         defaults.removeObject(forKey: StoreKey.createCID)
@@ -4117,11 +4234,13 @@ final class IMSession: ObservableObject {
     private func presentCreateFailure(_ message: String, phase: CreatePhase) {
         if phase == .start || createStep == nil {
             createError = message
+            persistCreationSnapshot()
             return
         }
         var step = createStep!
         step.error = message
         createStep = step
+        persistCreationSnapshot()
     }
 
     private func decodeCreateStep(in object: [String: Any]) -> CreateStep? {

@@ -667,7 +667,7 @@ private enum TranscriptWord {
     /// Character under `viewPoint`, or nil when the tap misses the glyph.
     /// UITextView has no textContainerOrigin (that is AppKit). The container
     /// sits at the inset; line fragment padding on this view is zero.
-    private static func characterIndex(in textView: UITextView, at viewPoint: CGPoint) -> Int? {
+    static func characterIndex(in textView: UITextView, at viewPoint: CGPoint) -> Int? {
         let storage = textView.textStorage
         guard storage.length > 0 else { return nil }
         let layout = textView.layoutManager
@@ -757,6 +757,122 @@ private enum TranscriptWord {
     private static func isTrimmed(_ unit: unichar) -> Bool {
         guard let scalar = Unicode.Scalar(UInt32(unit)) else { return false }
         return trimSet.contains(scalar)
+    }
+}
+
+/// A long-exit line under `Obvious exits:`. The stored MUD text is not edited.
+/// Mortal and immortal listings share the same direction prefix. A closed
+/// door's destination is the keyword in parentheses, including an immortal
+/// suffix such as ` [3131]` or ` (hidden)`. `(too dark to tell)` stays an
+/// open exit. The command matches the compass for an open or dark exit
+/// (`east`). A closed door sends `open <direction>`, which is the Circle
+/// form for that exit. The compass itself still does not send on a closed door.
+private enum ScrollbackExit {
+    private static let directions = ["north", "south", "east", "west", "up", "down"]
+    private static let tooDarkToTell = "(too dark to tell)"
+
+    /// Command for a tap on `lines[index]`, or nil when that row is not an
+    /// exit under an `Obvious exits:` header.
+    static func command(lines: [LineDTO], index: Int) -> String? {
+        guard lines.indices.contains(index) else { return nil }
+        guard let parsed = parse(plainLine(lines[index])) else { return nil }
+        guard listingContains(lines: lines, index: index) else { return nil }
+        if parsed.closed {
+            return "open \(parsed.command)"
+        }
+        return parsed.command
+    }
+
+    /// Walk back over earlier exit lines to the header. A non-exit line
+    /// before that header means this row is ordinary scrollback.
+    private static func listingContains(lines: [LineDTO], index: Int) -> Bool {
+        var cursor = index - 1
+        while cursor >= 0 {
+            let plain = plainLine(lines[cursor])
+            if plain.isEmpty {
+                cursor -= 1
+                continue
+            }
+            if isHeader(plain) { return true }
+            if parse(plain) != nil {
+                cursor -= 1
+                continue
+            }
+            return false
+        }
+        return false
+    }
+
+    private static func plainLine(_ line: LineDTO) -> String {
+        let stripped = HMVPrompt.strip(line.text).text
+        let visible = Ansi.plain(stripped)
+        let collapsed = visible.replacingOccurrences(of: "\n", with: " ")
+        return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func isHeader(_ line: String) -> Bool {
+        line.compare("Obvious exits:", options: [.caseInsensitive]) == .orderedSame
+    }
+
+    /// Same direction prefix as the compass listing. Closed is decided after
+    /// immortal suffixes are peeled, so `(door) [3131]` stays a closed door.
+    private static func parse(_ line: String) -> (command: String, closed: Bool)? {
+        let folded = line.lowercased()
+        for command in directions {
+            guard folded.hasPrefix(command) else { continue }
+            let nameEnd = line.index(line.startIndex, offsetBy: command.count)
+            guard nameEnd < line.endIndex, line[nameEnd].isWhitespace else { continue }
+            var rest = line[nameEnd...].drop(while: \.isWhitespace)
+            guard rest.first == "-" else { continue }
+            rest = rest.dropFirst().drop(while: \.isWhitespace)
+            let destination = rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard destination.isEmpty == false else { continue }
+            return (command, isClosedDoor(destination))
+        }
+        return nil
+    }
+
+    /// Parentheses around the destination, after immortal suffixes, are a
+    /// closed door. Darkness is an open exit into an unlit room.
+    private static func isClosedDoor(_ destination: String) -> Bool {
+        let peeled = peelImmortalSuffixes(destination)
+        let folded = peeled.lowercased()
+        if folded == tooDarkToTell || folded.hasPrefix(tooDarkToTell) {
+            return false
+        }
+        return peeled.first == "(" && peeled.last == ")"
+    }
+
+    /// Drops trailing ` [70]` and ` (hidden)` so the door keyword is what remains.
+    /// The displayed line is not changed.
+    private static func peelImmortalSuffixes(_ destination: String) -> String {
+        var text = destination.trimmingCharacters(in: .whitespacesAndNewlines)
+        var changed = true
+        while changed {
+            changed = false
+            if let stripped = stripTrailingBracket(text) {
+                text = stripped
+                changed = true
+                continue
+            }
+            if text.lowercased().hasSuffix(" (hidden)") {
+                text = String(text.dropLast(" (hidden)".count))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                changed = true
+            }
+        }
+        return text
+    }
+
+    /// ` [3131]` at the end. The brackets hold a room number.
+    private static func stripTrailingBracket(_ text: String) -> String? {
+        guard text.last == "]" else { return nil }
+        guard let open = text.lastIndex(of: "[") else { return nil }
+        let inner = text[text.index(after: open)..<text.index(before: text.endIndex)]
+        guard inner.isEmpty == false, inner.allSatisfy(\.isNumber) else { return nil }
+        let head = text[..<open].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard head.isEmpty == false else { return nil }
+        return String(head)
     }
 }
 
@@ -1272,6 +1388,9 @@ private struct TranscriptLog: UIViewRepresentable {
     var onRevealFinished: (String) -> Void
     /// Hilited word, or nil when the hilite clears. The line text is not edited.
     var onHilitedWord: (String?) -> Void
+    /// Direction or `open <direction>` from a tap on an exits listing.
+    /// The line text is not edited.
+    var onExitCommand: (String) -> Void
 
     func makeUIView(context: Context) -> TranscriptHost {
         let host = TranscriptHost(frame: .zero)
@@ -1342,6 +1461,7 @@ private struct TranscriptLog: UIViewRepresentable {
         coordinator.onNearBottom = onNearBottom
         coordinator.onRevealFinished = onRevealFinished
         coordinator.onHilitedWord = onHilitedWord
+        coordinator.onExitCommand = onExitCommand
         coordinator.revealPending = revealPending
         coordinator.resumeSeparatorID = resumeSeparatorID
         coordinator.lines = lines
@@ -1415,6 +1535,7 @@ private struct TranscriptLog: UIViewRepresentable {
         var onNearBottom: (Bool) -> Void = { _ in }
         var onRevealFinished: (String) -> Void = { _ in }
         var onHilitedWord: (String?) -> Void = { _ in }
+        var onExitCommand: (String) -> Void = { _ in }
         var revealPending = false
         var resumeSeparatorID: String?
         /// Starts covered. `makeUIView` copies the real flag before the first
@@ -2296,16 +2417,38 @@ private struct TranscriptLog: UIViewRepresentable {
             }
             tappingWord = true
             defer { tappingWord = false }
-            guard let hit = TranscriptWord.hit(in: textView, at: point) else { return }
-            guard let anchor = hiliteAnchor(for: hit) else { return }
-            if hilite == anchor {
+            let hit = TranscriptWord.hit(in: textView, at: point)
+            if let hit, let anchor = hiliteAnchor(for: hit), hilite == anchor {
+                // Standing rule: tapping the hilited word unhilites it.
                 clearHilite()
                 return
             }
+            if let command = exitCommand(in: textView, at: point) {
+                let callback = onExitCommand
+                DispatchQueue.main.async {
+                    callback(command)
+                }
+                return
+            }
+            guard let hit else { return }
+            guard let anchor = hiliteAnchor(for: hit) else { return }
             hilite = anchor
             textView.rules?.setHilite(hit.range)
             hiliteBounds = measureHiliteBounds(in: textView)
             publishHilite(anchor.word)
+        }
+
+        /// Exit listing under the tap, or nil when this row is ordinary text.
+        /// Uses the stored line, not a rewritten copy. Selection and a drag
+        /// still belong to the text view.
+        private func exitCommand(in textView: TranscriptTextView, at point: CGPoint) -> String? {
+            guard let charIndex = TranscriptWord.characterIndex(in: textView, at: point) else { return nil }
+            guard let marker = store.markers.last(where: {
+                charIndex >= $0.location && charIndex < $0.location + $0.contentLength
+            }) else { return nil }
+            guard marker.separator == false else { return nil }
+            guard let index = lines.firstIndex(where: { $0.id == marker.id }) else { return nil }
+            return ScrollbackExit.command(lines: lines, index: index)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive _: UITouch) -> Bool {
@@ -3213,6 +3356,9 @@ struct TranscriptView: View {
                     },
                     onHilitedWord: { word in
                         session.setHilitedWord(word)
+                    },
+                    onExitCommand: { command in
+                        Task { await sendDirection(command) }
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
