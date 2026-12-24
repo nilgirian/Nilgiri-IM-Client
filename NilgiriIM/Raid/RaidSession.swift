@@ -12,6 +12,25 @@ enum RaidCameraMode: String {
     case firstPerson
 }
 
+/// Independent orbit for one camera mode. 1st-person and 3rd-person never share this.
+struct RaidCameraState: Equatable {
+    var yaw: Double
+    var pitch: Double
+    var zoom: Double
+
+    static let thirdPersonDefault = RaidCameraState(
+        yaw: RaidMath.defaultOrbitYaw,
+        pitch: RaidMath.defaultThirdPersonElevation,
+        zoom: RaidMath.defaultZoom
+    )
+
+    static let firstPersonDefault = RaidCameraState(
+        yaw: RaidMath.defaultFirstPersonYaw,
+        pitch: RaidMath.defaultFirstPersonPitch,
+        zoom: RaidMath.defaultZoom
+    )
+}
+
 /// Shared raid session for the landscape viewport. Sandbox runs locally;
 /// live mode speaks `PROTOCOL.md` over WebSocket.
 @MainActor
@@ -20,11 +39,10 @@ final class RaidSession: ObservableObject {
     @Published var logLines: [String] = []
     @Published var mode: RaidPlayMode = .sandbox
     @Published var cameraMode: RaidCameraMode = .thirdPerson
-    /// Offset from `player.facing`. `0` locks the camera directly behind the player.
-    @Published var orbitYaw: Double = RaidMath.defaultOrbitYaw
-    @Published var orbitPitch: Double = RaidMath.defaultOrbitPitch
-    /// Hemisphere zoom. `1.0` is a 220 ft radius; pinch ranges roughly 20–450 ft.
-    @Published var zoom: Double = RaidMath.defaultZoom
+    /// 3rd-person orbit. Independent of the 1st-person camera.
+    @Published var thirdPersonCamera = RaidCameraState.thirdPersonDefault
+    /// 1st-person look. Defaults to yaw `0`, pitch `0` (straight ahead).
+    @Published var firstPersonCamera = RaidCameraState.firstPersonDefault
     /// When true, the D-pad orbits the camera instead of moving the player.
     @Published var cameraOrbitActive = false
     @Published var status: String = "Sandbox"
@@ -171,27 +189,50 @@ final class RaidSession: ObservableObject {
         }
     }
 
-    /// Snap the 3rd-person camera back behind the player at the default ~200 ft hemisphere.
+    /// Offset from `player.facing` for the active camera. `0` looks along facing.
+    var orbitYaw: Double {
+        get { activeCamera.yaw }
+        set { updateActiveCamera { $0.yaw = RaidMath.wrapAngle(newValue) } }
+    }
+
+    /// Active-mode pitch. 3rd-person elevation, or 1st-person look pitch.
+    var orbitPitch: Double {
+        get { activeCamera.pitch }
+        set {
+            updateActiveCamera {
+                $0.pitch = RaidMath.clampOrbitPitch(newValue, firstPerson: cameraMode == .firstPerson)
+            }
+        }
+    }
+
+    /// Active-mode zoom. 3rd-person `1.0` is a 163.3 ft radius (~150 ft high).
+    /// 1st-person `1.0` is a 75° horizontal FOV.
+    var zoom: Double {
+        get { activeCamera.zoom }
+        set { setZoom(newValue) }
+    }
+
+    /// Snap only the active camera back to its own default and leave orbit mode.
+    /// 3rd-person restores 150 ft behind the player. 1st-person looks straight ahead.
     func resetCamera() {
-        orbitYaw = RaidMath.defaultOrbitYaw
-        orbitPitch = RaidMath.defaultOrbitPitch
-        zoom = RaidMath.defaultZoom
+        if cameraMode == .firstPerson {
+            firstPersonCamera = .firstPersonDefault
+        } else {
+            thirdPersonCamera = .thirdPersonDefault
+        }
         cameraOrbitActive = false
     }
 
     func setZoom(_ next: Double) {
-        zoom = RaidMath.clampZoom(next)
+        updateActiveCamera { $0.zoom = RaidMath.clampZoom(next) }
     }
 
     func adjustOrbitYaw(by delta: Double) {
-        orbitYaw = RaidMath.wrapAngle(orbitYaw + delta)
+        orbitYaw = orbitYaw + delta
     }
 
     func adjustOrbitPitch(by delta: Double) {
-        orbitPitch = RaidMath.clampOrbitPitch(
-            orbitPitch + delta,
-            firstPerson: cameraMode == .firstPerson
-        )
+        orbitPitch = orbitPitch + delta
     }
 
     func setMove(dx: Double, dz: Double) {
@@ -206,7 +247,25 @@ final class RaidSession: ObservableObject {
     }
 
     private func resetCameraLock() {
-        resetCamera()
+        thirdPersonCamera = .thirdPersonDefault
+        firstPersonCamera = .firstPersonDefault
+        cameraOrbitActive = false
+    }
+
+    private var activeCamera: RaidCameraState {
+        cameraMode == .firstPerson ? firstPersonCamera : thirdPersonCamera
+    }
+
+    private func updateActiveCamera(_ mutate: (inout RaidCameraState) -> Void) {
+        if cameraMode == .firstPerson {
+            var next = firstPersonCamera
+            mutate(&next)
+            firstPersonCamera = next
+        } else {
+            var next = thirdPersonCamera
+            mutate(&next)
+            thirdPersonCamera = next
+        }
     }
 
     /// Integrate D-pad steering or camera orbit for this frame.
@@ -347,7 +406,6 @@ final class RaidSession: ObservableObject {
 
     func toggleCamera() {
         cameraMode = cameraMode == .thirdPerson ? .firstPerson : .thirdPerson
-        orbitPitch = RaidMath.clampOrbitPitch(orbitPitch, firstPerson: cameraMode == .firstPerson)
     }
 
     func dismiss() {

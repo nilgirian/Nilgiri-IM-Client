@@ -237,7 +237,7 @@ final class RaidMathTests: XCTestCase {
         let playerZ = 250.0
         let targetY = RaidMath.thirdPersonTargetY
         let radius = RaidMath.thirdPersonRadius(zoom: RaidMath.defaultZoom)
-        XCTAssertEqual(radius, 220, accuracy: 1e-9)
+        XCTAssertEqual(radius, 163.3, accuracy: 1e-9)
 
         let defaultPose = RaidMath.thirdPersonCameraPose(
             playerX: playerX,
@@ -247,13 +247,13 @@ final class RaidMathTests: XCTestCase {
             elevation: RaidMath.defaultOrbitPitch,
             zoom: RaidMath.defaultZoom
         )
-        XCTAssertGreaterThanOrEqual(defaultPose.y, 195)
-        XCTAssertLessThanOrEqual(defaultPose.y, 205)
+        XCTAssertGreaterThanOrEqual(defaultPose.y, 148)
+        XCTAssertLessThanOrEqual(defaultPose.y, 152)
 
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.maxCameraZoom), 20, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 450, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.maxCameraZoom, 11, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.clampZoom(20), 11, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.maxCameraZoom, 163.3 / 20, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.clampZoom(20), RaidMath.maxCameraZoom, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.clampZoom(0.1), RaidMath.minCameraZoom, accuracy: 1e-9)
 
         let closePose = RaidMath.thirdPersonCameraPose(
@@ -522,6 +522,106 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(engine.log.last, "recite recall")
     }
 
+    func testDefaultThirdPersonCameraHeightIsAbout150Feet() {
+        XCTAssertEqual(RaidMath.thirdPersonHemisphereRadius, 163.3, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.defaultThirdPersonElevation, 1.12, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.thirdPersonTargetY, 3.0, accuracy: 1e-9)
+        let height = RaidMath.defaultThirdPersonCameraHeight()
+        XCTAssertGreaterThanOrEqual(height, 148)
+        XCTAssertLessThanOrEqual(height, 152)
+        XCTAssertEqual(height, 3.0 + 163.3 * sin(1.12), accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: 1), 163.3, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.maxCameraZoom), 20, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 450, accuracy: 1e-9)
+    }
+
+    func testDefaultFirstPersonCameraLooksStraightAhead() {
+        XCTAssertEqual(RaidMath.defaultFirstPersonYaw, 0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.defaultFirstPersonPitch, 0, accuracy: 1e-9)
+        let look = RaidMath.firstPersonLookTarget(
+            playerX: 2,
+            playerZ: 250,
+            playerFacing: 0,
+            orbitYaw: RaidMath.defaultFirstPersonYaw,
+            pitch: RaidMath.defaultFirstPersonPitch
+        )
+        XCTAssertEqual(look.y, RaidMath.firstPersonEyeHeight, accuracy: 1e-9)
+        XCTAssertEqual(look.x, 22, accuracy: 1e-9)
+        XCTAssertEqual(look.z, 250, accuracy: 1e-9)
+    }
+
+    @MainActor
+    func testCameraModesKeepIndependentYawPitchAndZoom() {
+        let session = RaidSession(playerName: "Nilgirian")
+        defer { session.shutdown() }
+
+        XCTAssertEqual(session.cameraMode, .thirdPerson)
+        XCTAssertEqual(session.orbitYaw, 0, accuracy: 1e-9)
+        XCTAssertEqual(session.orbitPitch, RaidMath.defaultThirdPersonElevation, accuracy: 1e-9)
+        XCTAssertEqual(session.zoom, 1, accuracy: 1e-9)
+        XCTAssertEqual(session.thirdPersonCamera, .thirdPersonDefault)
+        XCTAssertEqual(session.firstPersonCamera, .firstPersonDefault)
+        XCTAssertEqual(session.firstPersonCamera.pitch, 0, accuracy: 1e-9)
+
+        session.adjustOrbitYaw(by: 0.4)
+        session.adjustOrbitPitch(by: 0.1)
+        session.setZoom(2)
+        let thirdAfterAdjust = session.thirdPersonCamera
+        XCTAssertEqual(thirdAfterAdjust.yaw, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(thirdAfterAdjust.pitch, RaidMath.defaultThirdPersonElevation + 0.1, accuracy: 1e-9)
+        XCTAssertEqual(thirdAfterAdjust.zoom, 2, accuracy: 1e-9)
+        XCTAssertEqual(session.firstPersonCamera, .firstPersonDefault)
+
+        session.toggleCamera()
+        XCTAssertEqual(session.cameraMode, .firstPerson)
+        XCTAssertEqual(session.orbitYaw, 0, accuracy: 1e-9)
+        XCTAssertEqual(session.orbitPitch, 0, accuracy: 1e-9)
+        XCTAssertEqual(session.zoom, 1, accuracy: 1e-9)
+        XCTAssertEqual(session.thirdPersonCamera, thirdAfterAdjust)
+
+        session.adjustOrbitYaw(by: -0.25)
+        session.adjustOrbitPitch(by: 0.2)
+        session.setZoom(1.4)
+        let firstAfterAdjust = session.firstPersonCamera
+        XCTAssertEqual(firstAfterAdjust.yaw, -0.25, accuracy: 1e-9)
+        XCTAssertEqual(firstAfterAdjust.pitch, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(firstAfterAdjust.zoom, 1.4, accuracy: 1e-9)
+        XCTAssertEqual(session.thirdPersonCamera, thirdAfterAdjust)
+
+        session.resetCamera()
+        XCTAssertEqual(session.firstPersonCamera, .firstPersonDefault)
+        XCTAssertEqual(session.orbitYaw, 0, accuracy: 1e-9)
+        XCTAssertEqual(session.orbitPitch, 0, accuracy: 1e-9)
+        XCTAssertEqual(session.zoom, 1, accuracy: 1e-9)
+        XCTAssertEqual(session.cameraOrbitActive, false)
+        XCTAssertEqual(session.thirdPersonCamera, thirdAfterAdjust)
+
+        session.toggleCamera()
+        XCTAssertEqual(session.cameraMode, .thirdPerson)
+        XCTAssertEqual(session.thirdPersonCamera, thirdAfterAdjust)
+        XCTAssertEqual(session.orbitYaw, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(session.orbitPitch, RaidMath.defaultThirdPersonElevation + 0.1, accuracy: 1e-9)
+        XCTAssertEqual(session.zoom, 2, accuracy: 1e-9)
+        XCTAssertEqual(session.firstPersonCamera, .firstPersonDefault)
+
+        session.resetCamera()
+        XCTAssertEqual(session.thirdPersonCamera, .thirdPersonDefault)
+        XCTAssertEqual(session.orbitYaw, 0, accuracy: 1e-9)
+        XCTAssertEqual(session.orbitPitch, RaidMath.defaultThirdPersonElevation, accuracy: 1e-9)
+        XCTAssertEqual(session.zoom, 1, accuracy: 1e-9)
+        XCTAssertEqual(session.firstPersonCamera, .firstPersonDefault)
+        let resetHeight = RaidMath.thirdPersonCameraPose(
+            playerX: 2,
+            playerZ: 250,
+            playerFacing: 0,
+            orbitYaw: session.orbitYaw,
+            elevation: session.orbitPitch,
+            zoom: session.zoom
+        ).y
+        XCTAssertGreaterThanOrEqual(resetHeight, 148)
+        XCTAssertLessThanOrEqual(resetHeight, 152)
+    }
+
     func testSandboxStrafeMovesWithoutChangingFacing() {
         let engine = RaidSandboxEngine(playerName: "Nilgirian")
         let start = engine.world.selfPlayer
@@ -544,14 +644,16 @@ final class RaidMathTests: XCTestCase {
         firstPerson: Bool
     ) -> (position: SIMD3<Float>, target: SIMD3<Float>) {
         if firstPerson {
-            let eye: Float = 5.2
-            let lookDistance: Float = 20
-            let position = SIMD3<Float>(player.x, eye, player.z)
-            let target = SIMD3<Float>(
-                player.x + cos(yaw) * lookDistance,
-                eye + tan(pitch) * lookDistance,
-                player.z + sin(yaw) * lookDistance
+            let eye = Float(RaidMath.firstPersonEyeHeight)
+            let look = RaidMath.firstPersonLookTarget(
+                playerX: Double(player.x),
+                playerZ: Double(player.z),
+                playerFacing: Double(yaw),
+                orbitYaw: 0,
+                pitch: Double(pitch)
             )
+            let position = SIMD3<Float>(player.x, eye, player.z)
+            let target = SIMD3<Float>(Float(look.x), Float(look.y), Float(look.z))
             return (position, target)
         }
 
