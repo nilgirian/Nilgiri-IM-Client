@@ -169,6 +169,25 @@ struct RaidEntityDTO: Codable, Equatable {
 struct RaidAuthMessage: Codable, Equatable {
     var type: String = "auth"
     var token: String
+    var raidId: String? = nil
+    var playerName: String? = nil
+    var joinToken: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case type, token
+        case raidId = "raid_id"
+        case playerName = "player_name"
+        case joinToken = "join_token"
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(type, forKey: .type)
+        try container.encode(token, forKey: .token)
+        try container.encodeIfPresent(raidId, forKey: .raidId)
+        try container.encodeIfPresent(playerName, forKey: .playerName)
+        try container.encodeIfPresent(joinToken ?? token, forKey: .joinToken)
+    }
 }
 
 struct RaidMoveMessage: Codable, Equatable {
@@ -293,9 +312,38 @@ struct RaidEndMessage: Codable, Equatable {
     var code: String?
 
     enum CodingKeys: String, CodingKey {
-        case type, reason, code
+        case type, reason, code, room
         case raidId = "raid_id"
         case returnRoomId = "return_room_id"
+    }
+
+    init(type: String, reason: String, raidId: String? = nil, returnRoomId: Int? = nil, code: String? = nil) {
+        self.type = type
+        self.reason = reason
+        self.raidId = raidId
+        self.returnRoomId = returnRoomId
+        self.code = code
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "raid_end"
+        let decodedReason = try container.decodeIfPresent(String.self, forKey: .reason)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        reason = decodedReason.isEmpty ? "ended" : decodedReason
+        raidId = try container.decodeIfPresent(String.self, forKey: .raidId)
+        returnRoomId = try container.decodeIfPresent(Int.self, forKey: .returnRoomId)
+            ?? container.decodeIfPresent(Int.self, forKey: .room)
+        code = try container.decodeIfPresent(String.self, forKey: .code)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(type, forKey: .type)
+        try container.encode(reason, forKey: .reason)
+        try container.encodeIfPresent(raidId, forKey: .raidId)
+        try container.encodeIfPresent(returnRoomId, forKey: .returnRoomId)
+        try container.encodeIfPresent(code, forKey: .code)
     }
 }
 
@@ -365,7 +413,7 @@ enum RaidWire {
             return .event(try decoder.decode(RaidEventMessage.self, from: data))
         case "text":
             return .text(try decoder.decode(RaidTextMessage.self, from: data))
-        case "raid_end":
+        case "raid_end", "raid_ended":
             return .raidEnd(try decoder.decode(RaidEndMessage.self, from: data))
         case "pong":
             return .pong(try decoder.decode(RaidPongMessage.self, from: data))
@@ -381,5 +429,105 @@ enum RaidWire {
             return URL(string: trimmed)
         }
         return URL(string: "ws://\(trimmed):\(port)")
+    }
+}
+
+// MARK: - IM handoff
+
+/// `NILGIRI-RAID` line from Neo-Nilgiri. The JSON after the prefix is a
+/// `raid_handoff` payload: `raid_id`, `room_id` (or `room`), `ws_url`,
+/// `join_token`, and optional `player_id`.
+struct RaidHandoffPayload: Equatable {
+    static let prefix = "NILGIRI-RAID "
+
+    var raidId: String
+    var roomId: Int
+    var wsURL: String
+    var joinToken: String
+    var playerId: String?
+
+    var dedupeKey: String { "\(raidId)\u{1e}\(joinToken)" }
+
+    /// True when the visible line is a raid control line, even if the JSON is incomplete.
+    static func isControlLine(_ raw: String, kind: String = "") -> Bool {
+        if kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "raid" {
+            return true
+        }
+        return visibleText(raw).hasPrefix(prefix)
+    }
+
+    /// Parse a transcript / SSE line. ANSI, surrounding space, and a trailing
+    /// CR/LF are ignored. Non-handoff lines return nil.
+    static func parse(line raw: String) -> RaidHandoffPayload? {
+        let visible = visibleText(raw)
+        guard visible.hasPrefix(prefix) else { return nil }
+        let json = String(visible.dropFirst(prefix.count))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        let type = (object["type"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard type == "raid_handoff" else { return nil }
+        guard let raidId = stringValue(object["raid_id"]), raidId.isEmpty == false else { return nil }
+        guard let roomId = intValue(object["room_id"]) ?? intValue(object["room"]) else { return nil }
+        guard let wsURL = stringValue(object["ws_url"]), wsURL.isEmpty == false else { return nil }
+        guard let joinToken = stringValue(object["join_token"]), joinToken.isEmpty == false else { return nil }
+        let playerId = stringValue(object["player_id"])
+        return RaidHandoffPayload(
+            raidId: raidId,
+            roomId: roomId,
+            wsURL: wsURL,
+            joinToken: joinToken,
+            playerId: playerId?.isEmpty == false ? playerId : nil
+        )
+    }
+
+    /// When the MUD advertised localhost but this phone is talking to a remote
+    /// IM host, keep the handoff port and path and swap in that IM host.
+    /// An explicit remote `ws_url` is used as sent.
+    func resolvedWebSocketURL(connectedIMHost: String?) -> URL? {
+        let trimmed = wsURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.isEmpty == false else { return nil }
+        guard var components = URLComponents(string: trimmed) else {
+            return RaidWire.websocketURL(host: trimmed)
+        }
+        let advertised = (components.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let connected = (connectedIMHost ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.isLoopback(advertised), connected.isEmpty == false, Self.isLoopback(connected) == false {
+            components.host = connected
+        }
+        if components.scheme == nil || components.scheme?.isEmpty == true {
+            components.scheme = "ws"
+        }
+        return components.url ?? RaidWire.websocketURL(host: trimmed)
+    }
+
+    static func isLoopback(_ host: String) -> Bool {
+        let folded = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return folded == "127.0.0.1" || folded == "localhost" || folded == "::1" || folded == "[::1]"
+    }
+
+    private static func visibleText(_ raw: String) -> String {
+        Ansi.plain(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stringValue(_ raw: Any?) -> String? {
+        if let text = raw as? String {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let number = raw as? NSNumber {
+            return number.stringValue
+        }
+        return nil
+    }
+
+    private static func intValue(_ raw: Any?) -> Int? {
+        if let value = raw as? Int { return value }
+        if let value = raw as? NSNumber { return value.intValue }
+        if let text = raw as? String {
+            return Int(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return nil
     }
 }

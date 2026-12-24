@@ -13,7 +13,7 @@ final class RaidWebSocketClient: NSObject, URLSessionWebSocketDelegate {
     private var closed = false
     private let queue = DispatchQueue(label: "net.nilgiri.raid.websocket")
 
-    func connect(url: URL, token: String) {
+    func connect(url: URL, token: String, raidId: String? = nil, playerName: String? = nil) {
         disconnect(reason: nil)
         closed = false
         authenticated = false
@@ -25,7 +25,7 @@ final class RaidWebSocketClient: NSObject, URLSessionWebSocketDelegate {
         self.task = task
         onStatus?("Connecting to \(url.absoluteString)…")
         task.resume()
-        sendAuth(token: token)
+        sendAuth(token: token, raidId: raidId, playerName: playerName)
         receiveNext()
         startPing()
     }
@@ -68,8 +68,14 @@ final class RaidWebSocketClient: NSObject, URLSessionWebSocketDelegate {
         send(RaidPingMessage(t: millis))
     }
 
-    private func sendAuth(token: String) {
-        send(RaidAuthMessage(token: token), allowBeforeAuth: true)
+    /// First frame is `auth` with the one-time join token. `raid_id` and
+    /// player name ride along so a handoff join carries the same identity
+    /// the MUD issued; the current Raid Service reads `token`.
+    private func sendAuth(token: String, raidId: String?, playerName: String?) {
+        send(
+            RaidAuthMessage(token: token, raidId: raidId, playerName: playerName),
+            allowBeforeAuth: true
+        )
     }
 
     private func send<T: Encodable>(_ message: T, allowBeforeAuth: Bool = false) {

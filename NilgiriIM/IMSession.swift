@@ -66,6 +66,13 @@ private final class PollSleeper: @unchecked Sendable {
 final class IMSession: ObservableObject {
     /// Always the public IM host. A URL saved by an older build is removed and never read.
     let serverURL = "https://nilgiri.net/im"
+    /// Host this client uses for the IM server. Raid handoff rewrites a
+    /// localhost `ws_url` onto this host when the phone is not on loopback.
+    var imServerHost: String {
+        URL(string: serverURL)?.host ?? "nilgiri.net"
+    }
+    /// Live `NILGIRI-RAID` handoff waiting for the play screen to open 3D raid mode.
+    @Published private(set) var pendingRaidHandoff: RaidHandoffPayload?
     @Published var name = ""
     @Published var password = ""
     @Published var token: String?
@@ -1991,6 +1998,7 @@ final class IMSession: ObservableObject {
         persistAccount()
         token = nil
         sessionId = nil
+        pendingRaidHandoff = nil
         choosingCharacter = false
         characterPickerPresented = false
         characterPickerLocked = false
@@ -2389,6 +2397,7 @@ final class IMSession: ObservableObject {
             if line.seq > maxSeq {
                 maxSeq = line.seq
             }
+            noteRaidHandoff(line, live: false)
             let shownLine = presentable(line, live: false, adoptDeath: false)
             absorbColour(raw: line, shown: shownLine)
             guard let shownLine else { continue }
@@ -2412,6 +2421,12 @@ final class IMSession: ObservableObject {
         persistCursor()
     }
 
+    /// Drop a handoff the play screen has already consumed, or one that arrived
+    /// after logout.
+    func consumeRaidHandoff() {
+        pendingRaidHandoff = nil
+    }
+
     private func append(
         _ incoming: [LineDTO],
         animatedScroll: Bool = false,
@@ -2428,6 +2443,11 @@ final class IMSession: ObservableObject {
             // or a later poll can repeat the death lines. Header changes still
             // run; the scroll does not gain a second copy.
             let fresh = line.seq > lastSeq
+            if fresh {
+                // Fresh lines after login/resume still launch. A replaced
+                // transcript stays quiet so an old JSON row does not reopen.
+                noteRaidHandoff(line, live: true)
+            }
             let shownLine = presentable(
                 line,
                 live: fresh,
@@ -2440,6 +2460,18 @@ final class IMSession: ObservableObject {
                 // Colour is walked on the raw line, including a prompt-only
                 // line that `presentable` does not show.
                 absorbColour(raw: line, shown: shownLine)
+            }
+            if fresh, isRaidControlLine(line) {
+                added.append(
+                    LineDTO(
+                        seq: line.seq,
+                        at: line.at,
+                        kind: "other",
+                        text: "Entering the 3D raid…",
+                        localID: "raid-handoff-\(line.seq)"
+                    )
+                )
+                continue
             }
             guard let shownLine else { continue }
             if fresh {
@@ -2687,6 +2719,17 @@ final class IMSession: ObservableObject {
 
     private func shouldShow(_ line: LineDTO) -> Bool {
         line.text.contains("Do you want text color") == false
+    }
+
+    private func isRaidControlLine(_ line: LineDTO) -> Bool {
+        RaidHandoffPayload.isControlLine(line.text, kind: line.kind)
+    }
+
+    /// Live play opens 3D raid mode. Login and resume backlog only hide the JSON.
+    private func noteRaidHandoff(_ line: LineDTO, live: Bool) {
+        guard live, token != nil else { return }
+        guard let payload = RaidHandoffPayload.parse(line: line.text) else { return }
+        pendingRaidHandoff = payload
     }
 
     /// `You login <Name> into the game.` and `You reconnect <Name> into the game.`
@@ -2963,6 +3006,7 @@ final class IMSession: ObservableObject {
     /// resume, or full-buffer replay. Those lines must not put DEAD back on
     /// the header.
     private func presentable(_ line: LineDTO, live: Bool, adoptDeath: Bool = true) -> LineDTO? {
+        if isRaidControlLine(line) { return nil }
         guard shouldShow(line) else { return nil }
         let stripped = HMVPrompt.strip(line.text)
         let announced = HMVPrompt.announcedAlarm(line.text)

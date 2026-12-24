@@ -51,6 +51,8 @@ final class RaidSession: ObservableObject {
     @Published var showKeyboard = false
     @Published var commandText = ""
     @Published var ended = false
+    /// True when this cover was opened from a `NILGIRI-RAID` handoff.
+    let autoJoined: Bool
 
     let playerName: String
     private var sandbox: RaidSandboxEngine?
@@ -67,11 +69,19 @@ final class RaidSession: ObservableObject {
     private var lastSentMove = (dx: 0.0, dz: 0.0)
     private var lastSentFacing: Double?
     var onDismiss: (() -> Void)?
+    private var liveRaidId: String?
+    private var autoReturnOnEnd = false
+    private var returnTask: Task<Void, Never>?
 
-    init(playerName: String) {
+    init(playerName: String, handoff: RaidHandoffPayload? = nil, connectedIMHost: String? = nil) {
         self.playerName = playerName
+        self.autoJoined = handoff != nil
         self.world = .room1202Sandbox(playerName: playerName)
-        startSandbox()
+        if let handoff {
+            startLive(handoff: handoff, connectedIMHost: connectedIMHost)
+        } else {
+            startSandbox()
+        }
     }
 
     deinit {
@@ -79,9 +89,12 @@ final class RaidSession: ObservableObject {
     }
 
     func startSandbox() {
+        cancelAutoReturn()
         stopLive()
         mode = .sandbox
         ended = false
+        autoReturnOnEnd = false
+        liveRaidId = nil
         status = "Sandbox · Room 1202"
         let engine = RaidSandboxEngine(playerName: playerName)
         engine.onLeave = { [weak self] in
@@ -113,9 +126,34 @@ final class RaidSession: ObservableObject {
             appendLog("Enter a join token.")
             return
         }
+        autoReturnOnEnd = true
+        connectLive(url: url, token: token, raidId: liveRaidId)
+    }
+
+    /// Join from a MUD handoff: resolve `ws_url`, then authenticate with the
+    /// one-time join token. The Raid Service expects `auth` as the first frame.
+    func startLive(handoff: RaidHandoffPayload, connectedIMHost: String?) {
+        liveRaidId = handoff.raidId
+        liveToken = handoff.joinToken
+        autoReturnOnEnd = true
+        guard let url = handoff.resolvedWebSocketURL(connectedIMHost: connectedIMHost) else {
+            status = "Raid host missing"
+            appendLog("Raid host missing.")
+            scheduleAutoReturn(reason: "missing host")
+            return
+        }
+        if let host = url.host {
+            liveHost = host
+        }
+        connectLive(url: url, token: handoff.joinToken, raidId: handoff.raidId)
+    }
+
+    private func connectLive(url: URL, token: String, raidId: String?) {
+        cancelAutoReturn()
         sandbox = nil
         mode = .live
         ended = false
+        liveRaidId = raidId
         status = "Connecting…"
         let client = RaidWebSocketClient()
         client.onStatus = { [weak self] line in
@@ -126,8 +164,13 @@ final class RaidSession: ObservableObject {
         }
         client.onClosed = { [weak self] reason in
             Task { @MainActor in
-                self?.status = "Disconnected"
-                self?.appendLog(reason)
+                guard let self else { return }
+                self.status = "Disconnected"
+                self.appendLog(reason)
+                if self.autoReturnOnEnd, self.ended == false {
+                    self.ended = true
+                    self.scheduleAutoReturn(reason: "disconnect")
+                }
             }
         }
         client.onInbound = { [weak self] inbound in
@@ -143,7 +186,7 @@ final class RaidSession: ObservableObject {
         steerFacing = world.selfPlayer?.facing ?? 0
         lastSentFacing = nil
         setMove(dx: 0, dz: 0)
-        client.connect(url: url, token: token)
+        client.connect(url: url, token: token, raidId: raidId, playerName: playerName)
         startLoop()
     }
 
@@ -153,6 +196,7 @@ final class RaidSession: ObservableObject {
     }
 
     func shutdown() {
+        cancelAutoReturn()
         displayLink?.invalidate()
         displayLink = nil
         stopLive()
@@ -413,6 +457,22 @@ final class RaidSession: ObservableObject {
         onDismiss?()
     }
 
+    private func scheduleAutoReturn(reason: String) {
+        guard autoReturnOnEnd else { return }
+        cancelAutoReturn()
+        returnTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1400))
+            guard Task.isCancelled == false else { return }
+            self.dismiss()
+        }
+        _ = reason
+    }
+
+    private func cancelAutoReturn() {
+        returnTask?.cancel()
+        returnTask = nil
+    }
+
     // MARK: - Live inbound
 
     private func handle(_ inbound: RaidInbound) {
@@ -461,6 +521,7 @@ final class RaidSession: ObservableObject {
             status = "Raid ended"
             appendLog("Raid ended (\(message.reason)).")
             stopLive()
+            scheduleAutoReturn(reason: message.reason)
         case .pong:
             break
         }
@@ -692,6 +753,15 @@ enum RaidOrientation {
             let root = scene.keyWindow?.rootViewController ?? scene.windows.first?.rootViewController
             root?.setNeedsUpdateOfSupportedInterfaceOrientations()
         }
+    }
+
+    /// Leave landscape raid mode and put the phone back in portrait for chat.
+    static func restorePlay() {
+        unlock()
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        AppDelegate.orientationLock = .all
+        apply(.portrait)
+        unlock()
     }
 
     private static func apply(_ mask: UIInterfaceOrientationMask) {

@@ -5,14 +5,42 @@ import UIKit
 @MainActor
 final class RaidLaunchStore: ObservableObject {
     @Published var presented = false
+    /// Live handoff for the cover now on screen. Nil is the offline sandbox.
+    @Published var handoff: RaidHandoffPayload?
+    /// Host of the IM server this phone is using, for localhost `ws_url` rewrite.
+    @Published var connectedIMHost: String?
+    /// Recreates `RaidView` when a live handoff replaces the sandbox cover.
+    @Published var presentationID = "sandbox"
+    private var consumedHandoffs: Set<String> = []
 
     func open() {
+        handoff = nil
+        presentationID = "sandbox"
         presented = true
+    }
+
+    /// Open live raid mode from a `NILGIRI-RAID` handoff. Duplicate
+    /// `(raid_id, join_token)` pairs are ignored so a replayed SSE line
+    /// does not present the cover twice.
+    @discardableResult
+    func openLive(_ payload: RaidHandoffPayload, connectedIMHost: String?) -> Bool {
+        let key = payload.dedupeKey
+        if consumedHandoffs.contains(key) {
+            return false
+        }
+        consumedHandoffs.insert(key)
+        self.connectedIMHost = connectedIMHost
+        handoff = payload
+        presentationID = key
+        presented = true
+        return true
     }
 
     func close() {
         presented = false
-        RaidOrientation.unlock()
+        handoff = nil
+        presentationID = "sandbox"
+        RaidOrientation.restorePlay()
     }
 }
 
@@ -40,8 +68,14 @@ struct RaidView: View {
     /// Play-area frame for the right-edge action-menu swipe strip.
     @State private var playFrame: CGRect = .zero
 
-    init(playerName: String) {
-        _raid = StateObject(wrappedValue: RaidSession(playerName: playerName))
+    init(playerName: String, handoff: RaidHandoffPayload? = nil, connectedIMHost: String? = nil) {
+        _raid = StateObject(
+            wrappedValue: RaidSession(
+                playerName: playerName,
+                handoff: handoff,
+                connectedIMHost: connectedIMHost
+            )
+        )
     }
 
     /// Raid equivalent of the transcript hilite: the targeted entity's label.
@@ -158,7 +192,7 @@ struct RaidView: View {
         .onDisappear {
             raid.setStrafe(0)
             raid.shutdown()
-            RaidOrientation.unlock()
+            RaidOrientation.restorePlay()
         }
         .sheet(isPresented: $showLiveSheet) {
             RaidLiveJoinSheet(raid: raid)
@@ -210,14 +244,16 @@ struct RaidView: View {
             .buttonStyle(RaidChromeButtonStyle())
             .accessibilityLabel(raid.cameraMode == .thirdPerson ? "Switch to first person" : "Switch to third person")
 
-            Button(raid.mode == .sandbox ? "Live" : "Sandbox") {
-                if raid.mode == .sandbox {
-                    showLiveSheet = true
-                } else {
-                    raid.startSandbox()
+            if raid.autoJoined == false {
+                Button(raid.mode == .sandbox ? "Live" : "Sandbox") {
+                    if raid.mode == .sandbox {
+                        showLiveSheet = true
+                    } else {
+                        raid.startSandbox()
+                    }
                 }
+                .buttonStyle(RaidChromeButtonStyle())
             }
-            .buttonStyle(RaidChromeButtonStyle())
 
             Button {
                 raid.showKeyboard.toggle()

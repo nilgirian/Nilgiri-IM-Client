@@ -216,9 +216,27 @@ struct RootView: View {
             }
         }
         .fullScreenCover(isPresented: $raidLaunch.presented) {
-            RaidView(playerName: session.character ?? session.name)
-                .environmentObject(raidLaunch)
-                .environmentObject(actionMenu)
+            RaidView(
+                playerName: session.character ?? session.name,
+                handoff: raidLaunch.handoff,
+                connectedIMHost: raidLaunch.connectedIMHost ?? session.imServerHost
+            )
+            .id(raidLaunch.presentationID)
+            .environmentObject(raidLaunch)
+            .environmentObject(actionMenu)
+        }
+        .onChange(of: session.pendingRaidHandoff) { _, handoff in
+            guard let handoff, session.token != nil else { return }
+            raidLaunch.openLive(handoff, connectedIMHost: session.imServerHost)
+            session.consumeRaidHandoff()
+        }
+        .onChange(of: session.token) { _, token in
+            if token == nil {
+                session.consumeRaidHandoff()
+                if raidLaunch.presented {
+                    raidLaunch.close()
+                }
+            }
         }
         .onAppear {
             syncOrientationLock()

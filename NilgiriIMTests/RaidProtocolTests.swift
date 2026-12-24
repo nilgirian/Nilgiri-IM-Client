@@ -141,4 +141,71 @@ final class RaidProtocolTests: XCTestCase {
         XCTAssertEqual(RaidWire.websocketURL(host: "10.0.0.8")?.absoluteString, "ws://10.0.0.8:4101")
         XCTAssertEqual(RaidWire.websocketURL(host: "ws://raid.local:4101")?.absoluteString, "ws://raid.local:4101")
     }
+
+    func testParseHandoffLine() {
+        let line = #"NILGIRI-RAID {"type":"raid_handoff","raid_id":"r-1","room_id":1202,"room":1202,"ws_url":"ws://127.0.0.1:4101","join_token":"tok-123"}"#
+        let payload = RaidHandoffPayload.parse(line: line)
+        XCTAssertEqual(payload?.raidId, "r-1")
+        XCTAssertEqual(payload?.roomId, 1202)
+        XCTAssertEqual(payload?.wsURL, "ws://127.0.0.1:4101")
+        XCTAssertEqual(payload?.joinToken, "tok-123")
+        XCTAssertNil(payload?.playerId)
+    }
+
+    func testParseHandoffIgnoresANSIAndCRLF() {
+        let line = "\u{001B}[1;33mNILGIRI-RAID {\"type\":\"raid_handoff\",\"raid_id\":\"r-1\",\"room\":1202,\"ws_url\":\"ws://127.0.0.1:4101\",\"join_token\":\"tok-123\",\"player_id\":\"player-1\"}\u{001B}[0m\r\n"
+        let payload = RaidHandoffPayload.parse(line: line)
+        XCTAssertEqual(payload?.raidId, "r-1")
+        XCTAssertEqual(payload?.roomId, 1202)
+        XCTAssertEqual(payload?.playerId, "player-1")
+        XCTAssertTrue(RaidHandoffPayload.isControlLine(line, kind: "raid"))
+    }
+
+    func testParseRejectsNonHandoffLines() {
+        XCTAssertNil(RaidHandoffPayload.parse(line: "NILGIRI: the world is quiet."))
+        XCTAssertNil(RaidHandoffPayload.parse(line: "The Temple Square"))
+        XCTAssertNil(RaidHandoffPayload.parse(line: #"NILGIRI-RAID {"type":"raid_end","raid_id":"r-1"}"#))
+        XCTAssertFalse(RaidHandoffPayload.isControlLine("NILGIRI: hello", kind: "wizmsg"))
+        XCTAssertTrue(RaidHandoffPayload.isControlLine("room text", kind: "RAID"))
+    }
+
+    func testHandoffRewritesLocalhostToConnectedIMHost() {
+        let payload = RaidHandoffPayload.parse(
+            line: #"NILGIRI-RAID {"type":"raid_handoff","raid_id":"r-1","room_id":1202,"room":1202,"ws_url":"ws://127.0.0.1:4101","join_token":"tok-123"}"#
+        )
+        let rewritten = payload?.resolvedWebSocketURL(connectedIMHost: "nilgiri.net")
+        XCTAssertEqual(rewritten?.host, "nilgiri.net")
+        XCTAssertEqual(rewritten?.port, 4101)
+        XCTAssertEqual(rewritten?.scheme, "ws")
+
+        let lan = payload?.resolvedWebSocketURL(connectedIMHost: "192.168.1.20")
+        XCTAssertEqual(lan?.host, "192.168.1.20")
+        XCTAssertEqual(lan?.port, 4101)
+
+        let localClient = payload?.resolvedWebSocketURL(connectedIMHost: "127.0.0.1")
+        XCTAssertEqual(localClient?.host, "127.0.0.1")
+        XCTAssertEqual(localClient?.port, 4101)
+    }
+
+    func testHandoffKeepsExplicitRemoteWebSocketURL() {
+        let payload = RaidHandoffPayload.parse(
+            line: #"NILGIRI-RAID {"type":"raid_handoff","raid_id":"r-1","room_id":1202,"ws_url":"ws://raid.example:4101/raid","join_token":"tok-123"}"#
+        )
+        let resolved = payload?.resolvedWebSocketURL(connectedIMHost: "nilgiri.net")
+        XCTAssertEqual(resolved?.host, "raid.example")
+        XCTAssertEqual(resolved?.port, 4101)
+        XCTAssertEqual(resolved?.path, "/raid")
+    }
+
+    func testRaidEndedDecodesAsRaidEnd() throws {
+        let ended = """
+        {"type":"raid_ended","reason":"recalled","raid_id":"raid-1202-1","room":1201}
+        """
+        guard case .raidEnd(let message) = try RaidWire.decodeInbound(ended) else {
+            return XCTFail("expected raid_ended")
+        }
+        XCTAssertEqual(message.reason, "recalled")
+        XCTAssertEqual(message.raidId, "raid-1202-1")
+        XCTAssertEqual(message.returnRoomId, 1201)
+    }
 }
