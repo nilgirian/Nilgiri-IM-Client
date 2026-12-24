@@ -41,6 +41,7 @@ struct RaidViewport: UIViewRepresentable {
     func updateUIView(_ view: SCNView, context: Context) {
         context.coordinator.session = session
         context.coordinator.controller.cameraMode = session.cameraMode
+        context.coordinator.controller.cameraYaw = Float(session.cameraYaw)
         context.coordinator.controller.onTapEntity = { id in
             session.tapEntity(id)
         }
@@ -85,7 +86,8 @@ struct RaidViewport: UIViewRepresentable {
             let dx = Float(translation.x - lastPan.x)
             let dy = Float(translation.y - lastPan.y)
             lastPan = translation
-            controller.orbitYaw -= dx * 0.005
+            session.adjustCameraYaw(by: Double(-dx * 0.005))
+            controller.cameraYaw = Float(session.cameraYaw)
             controller.orbitPitch = Float(RaidMath.clamp(Double(controller.orbitPitch + dy * 0.004), min: -0.2, max: 1.1))
             controller.apply(world: session.world)
         }

@@ -54,8 +54,8 @@ struct RaidView: View {
                 .padding(.vertical, 8)
 
                 HStack {
-                    RaidDPad { dx, dz in
-                        raid.setMove(dx: dx, dz: dz)
+                    RaidDPad { padX, padY in
+                        raid.setPadMove(padX: padX, padY: padY)
                     }
                     .padding(.leading, 16)
                     .padding(.bottom, 78)
@@ -264,9 +264,8 @@ private struct RaidDPad: View {
                         dy = dy / length * radius
                     }
                     knob = CGSize(width: dx, height: dy)
-                    // Screen up is −z wait: map +z is "up" the 500 ft width.
-                    // Screen right is +x. Screen up is −view Y, which we map to +z
-                    // so walking "north" on the pad increases z.
+                    // padX > 0 is Right on the pad; padY > 0 is Up. Session maps
+                    // those axes through the current camera yaw.
                     onChange(Double(dx / radius), Double(-dy / radius))
                 }
                 .onEnded { _ in

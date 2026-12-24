@@ -16,7 +16,8 @@ final class RaidSceneController: NSObject {
     private var selfId = ""
 
     var cameraMode: RaidCameraMode = .thirdPerson
-    var orbitYaw: Float = 0
+    /// Independent of `player.facing`. `0` looks down the room toward `+x`.
+    var cameraYaw: Float = 0
     var orbitPitch: Float = 0.35
     var zoom: Float = 1
 
@@ -208,12 +209,16 @@ final class RaidSceneController: NSObject {
         label.name = "label"
         root.addChildNode(label)
         applyGeometry(body: body, entity: entity)
+        if entity.kind == .player || entity.kind == .mob {
+            root.addChildNode(makeFacingWedge(radius: entity.radius))
+        }
         return root
     }
 
     private func update(node: SCNNode, entity: RaidEntity) {
         node.position = SCNVector3(Float(entity.x), Float(entity.y), Float(entity.z))
-        node.eulerAngles.y = Float(-entity.facing + Double.pi / 2)
+        // Local +X must land on world `(cos(facing), 0, sin(facing))`.
+        node.eulerAngles.y = Float(RaidMath.sceneKitYaw(facing: entity.facing))
         if let body = node.childNode(withName: "body", recursively: false) {
             applyGeometry(body: body, entity: entity)
             tint(body: body, entity: entity)
@@ -224,6 +229,9 @@ final class RaidSceneController: NSObject {
                 text.string = entity.label
             }
         }
+        if let wedge = node.childNode(withName: "facingWedge", recursively: false) {
+            wedge.isHidden = entity.isDead || (entity.kind != .player && entity.kind != .mob)
+        }
         if entity.kind == .player, cameraMode == .firstPerson, entity.id == selfId {
             node.childNode(withName: "body", recursively: false)?.isHidden = true
             node.childNode(withName: "label", recursively: false)?.isHidden = true
@@ -231,6 +239,37 @@ final class RaidSceneController: NSObject {
             node.childNode(withName: "body", recursively: false)?.isHidden = false
             node.childNode(withName: "label", recursively: false)?.isHidden = false
         }
+    }
+
+    /// Flat yellow pie-slice along local `+X`, matching the ±60° facing arc.
+    private func makeFacingWedge(radius: Double) -> SCNNode {
+        let half = Float(RaidMath.facingHalfAngle)
+        let inner = Float(max(radius * 0.2, 0.35))
+        let outer = Float(radius + 2.6)
+        let y: Float = 0.08
+        let segments = 10
+        var vertices: [SCNVector3] = [SCNVector3(inner, y, 0)]
+        for index in 0...segments {
+            let t = -half + (2 * half) * Float(index) / Float(segments)
+            vertices.append(SCNVector3(outer * cos(t), y, outer * sin(t)))
+        }
+        var indices: [Int32] = []
+        for index in 0..<segments {
+            indices.append(contentsOf: [0, Int32(index + 1), Int32(index + 2)])
+        }
+        let source = SCNGeometrySource(vertices: vertices)
+        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        let geometry = SCNGeometry(sources: [source], elements: [element])
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor.systemYellow
+        material.emission.contents = UIColor.systemYellow
+        material.lightingModel = .constant
+        material.isDoubleSided = true
+        material.transparency = 0.92
+        geometry.materials = [material]
+        let node = SCNNode(geometry: geometry)
+        node.name = "facingWedge"
+        return node
     }
 
     private func applyGeometry(body: SCNNode, entity: RaidEntity) {
@@ -305,14 +344,13 @@ final class RaidSceneController: NSObject {
         guard let player = world.selfPlayer else { return }
         let px = Float(player.x)
         let pz = Float(player.z)
-        let facing = Float(player.facing)
+        let yaw = cameraYaw
         cameraNode.camera?.fieldOfView = CGFloat(cameraMode == .firstPerson ? 70 / zoom : 60)
 
         if cameraMode == .firstPerson {
             let eye: Float = 5.2
             cameraNode.position = SCNVector3(px, eye, pz)
             let lookDistance: Float = 20
-            let yaw = facing + orbitYaw
             let pitch = RaidMath.clamp(Double(orbitPitch), min: -0.6, max: 0.6)
             let lx = px + cos(yaw) * lookDistance
             let lz = pz + sin(yaw) * lookDistance
@@ -323,9 +361,9 @@ final class RaidSceneController: NSObject {
 
         let distance = Float(22) / max(zoom, 0.35)
         let height = Float(12) + orbitPitch * 10
-        let yaw = facing + Float.pi + orbitYaw
-        let cx = px + cos(yaw) * distance
-        let cz = pz + sin(yaw) * distance
+        // Sit behind the look direction so the camera stays at `P - forward * dist`.
+        let cx = px - cos(yaw) * distance
+        let cz = pz - sin(yaw) * distance
         cameraNode.position = SCNVector3(cx, max(3, height), cz)
         cameraNode.look(at: SCNVector3(px, 3, pz))
     }

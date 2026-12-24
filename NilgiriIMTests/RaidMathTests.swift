@@ -84,4 +84,86 @@ final class RaidMathTests: XCTestCase {
             RaidMath.radiusTouchesStart(px: 5, pz: 250, radius: 2, startX: 0, startZ: 250)
         )
     }
+
+    func testCameraRelativeDPadLookingAlongPlusX() {
+        // Spawn camera looks down the room toward +x. Right-handed SceneKit:
+        // right = forward × up = (1,0,0) × (0,1,0) = (0,0,1) = +z.
+        let up = RaidMath.cameraRelativeMove(padX: 0, padY: 1, cameraYaw: 0)
+        XCTAssertEqual(up.dx, 1, accuracy: 1e-9)
+        XCTAssertEqual(up.dz, 0, accuracy: 1e-9)
+
+        let down = RaidMath.cameraRelativeMove(padX: 0, padY: -1, cameraYaw: 0)
+        XCTAssertEqual(down.dx, -1, accuracy: 1e-9)
+        XCTAssertEqual(down.dz, 0, accuracy: 1e-9)
+
+        let right = RaidMath.cameraRelativeMove(padX: 1, padY: 0, cameraYaw: 0)
+        XCTAssertEqual(right.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(right.dz, 1, accuracy: 1e-9)
+
+        let left = RaidMath.cameraRelativeMove(padX: -1, padY: 0, cameraYaw: 0)
+        XCTAssertEqual(left.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(left.dz, -1, accuracy: 1e-9)
+
+        let cameraRight = RaidMath.cameraRight(yaw: 0)
+        XCTAssertEqual(cameraRight.x, 0, accuracy: 1e-9)
+        XCTAssertEqual(cameraRight.z, 1, accuracy: 1e-9)
+    }
+
+    func testCameraRelativeDPadFollowsYaw() {
+        let yaw = Double.pi / 2
+        let up = RaidMath.cameraRelativeMove(padX: 0, padY: 1, cameraYaw: yaw)
+        XCTAssertEqual(up.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(up.dz, 1, accuracy: 1e-9)
+
+        // Looking along +z, right = (0,0,1) × (0,1,0) = (−1, 0, 0).
+        let right = RaidMath.cameraRelativeMove(padX: 1, padY: 0, cameraYaw: yaw)
+        XCTAssertEqual(right.dx, -1, accuracy: 1e-9)
+        XCTAssertEqual(right.dz, 0, accuracy: 1e-9)
+    }
+
+    func testSceneKitYawMapsLocalPlusXToFacing() {
+        let samples = [0.0, 0.7, Double.pi / 2, Double.pi, -1.2, 2.4]
+        for facing in samples {
+            let yaw = RaidMath.sceneKitYaw(facing: facing)
+            let world = RaidMath.worldDirection(sceneKitYaw: yaw)
+            XCTAssertEqual(world.x, cos(facing), accuracy: 1e-9, "facing \(facing)")
+            XCTAssertEqual(world.z, sin(facing), accuracy: 1e-9, "facing \(facing)")
+        }
+
+        // Uncorrected SceneKit yaw would send +X to (cos θ, −sin θ).
+        let wrong = RaidMath.worldDirection(sceneKitYaw: 0.7)
+        XCTAssertEqual(wrong.z, -sin(0.7), accuracy: 1e-9)
+        XCTAssertNotEqual(wrong.z, sin(0.7), accuracy: 1e-9)
+    }
+
+    func testFacingArcAllowsFrontAndRejectsBehind() {
+        XCTAssertTrue(
+            RaidMath.isFacing(fromX: 0, fromZ: 0, facing: 0, targetX: 10, targetZ: 0)
+        )
+        XCTAssertTrue(
+            RaidMath.isFacing(
+                fromX: 0, fromZ: 0, facing: 0,
+                targetX: 10, targetZ: 10 * tan(RaidMath.facingHalfAngle - 0.01)
+            )
+        )
+        XCTAssertFalse(
+            RaidMath.isFacing(fromX: 0, fromZ: 0, facing: 0, targetX: -10, targetZ: 0)
+        )
+        XCTAssertFalse(
+            RaidMath.isFacing(fromX: 0, fromZ: 0, facing: 0, targetX: 0, targetZ: 10)
+        )
+    }
+
+    func testSelfCastFacingAlwaysSucceeds() {
+        XCTAssertTrue(
+            RaidMath.isFacing(fromX: 4, fromZ: 9, facing: 1.3, targetX: 4, targetZ: 9)
+        )
+        XCTAssertTrue(
+            RaidMath.isFacing(
+                fromX: 4, fromZ: 9, facing: .pi,
+                targetX: 4, targetZ: 9,
+                halfAngleRadians: 0
+            )
+        )
+    }
 }

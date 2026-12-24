@@ -24,6 +24,10 @@ enum RaidMath {
     static let fountainHeight = 3.0
     static let corpseHeight = 1.0
     static let corpseHalfExtent = 1.0
+    /// ±60° (120° total) forward wedge used for attacks, targeted skills, and object use.
+    static let facingHalfAngle = Double.pi / 3
+    /// Targeted heal/bless reach for another player.
+    static let supportRange = 25.0
 
     static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
         Swift.min(Swift.max(value, lo), hi)
@@ -227,6 +231,68 @@ enum RaidMath {
 
     static func facing(dx: Double, dz: Double) -> Double {
         atan2(dz, dx)
+    }
+
+    /// Camera look direction on the XZ plane. `yaw = 0` looks down the room toward `+x`.
+    static func cameraForward(yaw: Double) -> (x: Double, z: Double) {
+        (cos(yaw), sin(yaw))
+    }
+
+    /// Right-handed SceneKit: `right = forward × up`. Looking along `+x`, right is `+z`.
+    static func cameraRight(yaw: Double) -> (x: Double, z: Double) {
+        let forward = cameraForward(yaw: yaw)
+        return (-forward.z, forward.x)
+    }
+
+    /// Map D-pad `(padX, padY)` into world `(dx, dz)`.
+    /// `padY > 0` is Up (camera forward); `padX > 0` is Right (camera right).
+    static func cameraRelativeMove(
+        padX: Double,
+        padY: Double,
+        cameraYaw: Double
+    ) -> (dx: Double, dz: Double) {
+        let forward = cameraForward(yaw: cameraYaw)
+        let right = cameraRight(yaw: cameraYaw)
+        return (
+            padY * forward.x + padX * right.x,
+            padY * forward.z + padX * right.z
+        )
+    }
+
+    /// SceneKit `eulerAngles.y = θ` rotates local `+X` to `(cos θ, 0, −sin θ)`.
+    /// Facing `(cos facing, 0, sin facing)` therefore needs `θ = −facing`.
+    static func sceneKitYaw(facing: Double) -> Double {
+        -facing
+    }
+
+    /// World XZ direction of local `+X` after a SceneKit Y rotation of `yaw`.
+    static func worldDirection(sceneKitYaw yaw: Double) -> (x: Double, z: Double) {
+        (cos(yaw), -sin(yaw))
+    }
+
+    static func wrapAngle(_ radians: Double) -> Double {
+        var angle = radians
+        while angle > .pi { angle -= 2 * .pi }
+        while angle < -.pi { angle += 2 * .pi }
+        return angle
+    }
+
+    /// True when `target` lies inside the forward facing arc. Same-point / self always succeeds.
+    static func isFacing(
+        fromX: Double,
+        fromZ: Double,
+        facing: Double,
+        targetX: Double,
+        targetZ: Double,
+        halfAngleRadians: Double = facingHalfAngle
+    ) -> Bool {
+        let dx = targetX - fromX
+        let dz = targetZ - fromZ
+        if hypot(dx, dz) < 1e-9 {
+            return true
+        }
+        let delta = wrapAngle(atan2(dz, dx) - facing)
+        return abs(delta) <= halfAngleRadians + 1e-9
     }
 
     static func normalizeMove(dx: Double, dz: Double) -> (dx: Double, dz: Double) {
