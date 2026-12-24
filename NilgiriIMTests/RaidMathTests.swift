@@ -565,12 +565,12 @@ final class RaidMathTests: XCTestCase {
     func testSandboxHealUpdatesManaAndArbitraryCommandsEnterTheRaid() {
         let engine = RaidSandboxEngine(playerName: "Nilgirian")
         XCTAssertEqual(engine.world.selfPlayer?.mana, 50)
-        engine.command("heal")
+        engine.command("heal", now: 10)
         XCTAssertEqual(engine.world.selfPlayer?.mana, 40)
         XCTAssertEqual(engine.world.selfPlayer?.hp, 100)
-        engine.command("quaff blue")
+        engine.command("quaff blue", now: 10 + RaidMath.actionCadenceInterval)
         XCTAssertEqual(engine.log.last, "quaff blue")
-        engine.command("recite recall")
+        engine.command("recite recall", now: 10 + RaidMath.actionCadenceInterval * 2)
         XCTAssertEqual(engine.log.last, "recite recall")
     }
 
@@ -826,7 +826,8 @@ final class RaidMathTests: XCTestCase {
 
         engine.setTarget("mob-3062")
         engine.setFacing(RaidMath.facing(dx: (fido?.x ?? 0) - (player?.x ?? 0), dz: (fido?.z ?? 0) - (player?.z ?? 0)))
-        engine.hotButton("attack")
+        engine.tick(dt: 0, now: now)
+        engine.hotButton("attack", now: now)
         XCTAssertTrue(engine.log.contains { $0.contains("You hit fido") }, "melee should work while standing against fido")
     }
 
@@ -876,7 +877,7 @@ final class RaidMathTests: XCTestCase {
         engine.setFacing(
             RaidMath.facing(dx: coin.x - (player?.x ?? 0), dz: coin.z - (player?.z ?? 0))
         )
-        engine.hotButton("loot")
+        engine.hotButton("loot", now: now)
         XCTAssertTrue(engine.log.contains { $0.contains("You pick up coin") }, "loot reach should work against the coin")
     }
 
@@ -934,9 +935,10 @@ final class RaidMathTests: XCTestCase {
             guard let player = engine.world.selfPlayer, let fido = engine.world.entity(id: "mob-3062") else { break }
             engine.setFacing(RaidMath.facing(dx: fido.x - player.x, dz: fido.z - player.z))
             engine.setMove(dx: 0, dz: 0)
-            engine.hotButton("attack")
-            engine.tick(dt: 0.05, now: now)
-            now += 0.05
+            engine.tick(dt: 0, now: now)
+            engine.hotButton("attack", now: now)
+            engine.tick(dt: RaidMath.fightRoundInterval, now: now)
+            now += RaidMath.fightRoundInterval
         }
 
         XCTAssertNil(engine.world.entity(id: "mob-3062"), "fido should be dead")
@@ -1005,8 +1007,103 @@ final class RaidMathTests: XCTestCase {
                 dz: fountain.z - (player?.z ?? 0)
             )
         )
-        engine.command("drink")
+        engine.command("drink", now: now)
         XCTAssertTrue(engine.log.contains { $0.contains("You drink fountain") })
+    }
+
+    func testFightRoundCadenceConstantsMatchNeoNilgiriPulse() {
+        XCTAssertEqual(RaidMath.fightRoundInterval, 1.753, accuracy: 1e-12)
+        XCTAssertEqual(RaidMath.actionCadenceInterval, 1.753, accuracy: 1e-12)
+        XCTAssertEqual(RaidMath.kickStunDuration, 5.259, accuracy: 1e-12)
+        XCTAssertEqual(RaidMath.meleeRoundSeconds, RaidMath.fightRoundInterval, accuracy: 1e-12)
+    }
+
+    func testSandboxMeleeHonorsFightRoundCadence() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        var now = standAgainstFido(engine)
+        engine.setTarget("mob-3062")
+        faceFido(engine, now: now)
+
+        let hpBefore = engine.world.entity(id: "mob-3062")?.hp ?? 0
+        engine.hotButton("attack", now: now)
+        XCTAssertEqual(engine.world.entity(id: "mob-3062")?.hp ?? -1, hpBefore - 12, accuracy: 1e-9)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+
+        engine.command("hit", now: now + RaidMath.fightRoundInterval - 0.001)
+        XCTAssertEqual(engine.world.entity(id: "mob-3062")?.hp ?? -1, hpBefore - 12, accuracy: 1e-9)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
+
+        engine.hotButton("attack", now: now + 0.2)
+        engine.command("hit fido", now: now + 0.4)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
+
+        now += RaidMath.fightRoundInterval
+        engine.hotButton("attack", now: now)
+        XCTAssertEqual(engine.world.entity(id: "mob-3062")?.hp ?? -1, hpBefore - 24, accuracy: 1e-9)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 2)
+    }
+
+    func testSandboxFountainDrinkHonorsActionCadence() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        var now = standAgainstFountain(engine)
+        faceFountain(engine, now: now)
+
+        engine.command("drink", now: now)
+        XCTAssertEqual(engine.log.filter { $0.contains("You drink fountain") }.count, 1)
+
+        engine.command("drink", now: now + RaidMath.actionCadenceInterval - 0.001)
+        engine.tap(entityId: "item-3033", now: now + 0.3)
+        engine.hotButton("use", now: now + 0.5)
+        XCTAssertEqual(engine.log.filter { $0.contains("You drink fountain") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
+
+        now += RaidMath.actionCadenceInterval
+        engine.command("drink", now: now)
+        XCTAssertEqual(engine.log.filter { $0.contains("You drink fountain") }.count, 2)
+    }
+
+    func testSandboxKickAppliesThreeRoundActionLag() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        var now = standAgainstFido(engine)
+        engine.setTarget("mob-3062")
+        faceFido(engine, now: now)
+
+        engine.hotButton("kick", now: now)
+        XCTAssertTrue(engine.log.contains { $0.contains("You kick fido") })
+        XCTAssertEqual(engine.world.entity(id: "mob-3062")?.isStunned, true)
+
+        engine.hotButton("attack", now: now + RaidMath.kickStunDuration - 0.001)
+        engine.command("hit", now: now + RaidMath.fightRoundInterval)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 0)
+        XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
+
+        now += RaidMath.kickStunDuration
+        engine.tick(dt: 0, now: now)
+        XCTAssertEqual(engine.world.entity(id: "mob-3062")?.isStunned, false)
+        faceFido(engine, now: now)
+        engine.hotButton("attack", now: now)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+    }
+
+    func testSandboxLeaveTargetAndLookIgnoreActionCadence() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        engine.command("heal", now: 5)
+        engine.tap(entityId: "mob-3062", now: 5.05)
+        XCTAssertEqual(engine.world.targetedId, "mob-3062")
+        engine.command("look", now: 5.1)
+        XCTAssertTrue(engine.log.contains { $0.contains("You look at") || $0.contains("You see") })
+        let start = engine.world.selfPlayer
+        engine.setMove(dx: 0, dz: 1)
+        engine.tick(dt: 0.25, now: 5.15)
+        XCTAssertGreaterThan(engine.world.selfPlayer?.z ?? 0, start?.z ?? 0)
+        engine.hotButton("leave", now: 5.2)
+        XCTAssertFalse(engine.log.contains { $0 == "Wait a moment." })
+        XCTAssertTrue(
+            engine.log.contains { $0.contains("You leave the raid.") }
+                || engine.log.contains { $0.contains("You can leave at START") }
+        )
     }
 
     func testSandboxStrafeMovesWithoutChangingFacing() {
@@ -1022,6 +1119,66 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(moved?.facing ?? -1, 0, accuracy: 1e-9)
         XCTAssertEqual(moved?.x ?? -1, start?.x ?? 0, accuracy: 1e-6)
         XCTAssertGreaterThan(moved?.z ?? 0, startZ)
+    }
+
+    private func standAgainstFido(_ engine: RaidSandboxEngine) -> TimeInterval {
+        var now: TimeInterval = 1
+        engine.setFacing(0)
+        engine.setMove(dx: 1, dz: 0)
+        for _ in 0..<2_000 {
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            guard let player = engine.world.selfPlayer, let fido = engine.world.entity(id: "mob-3062") else {
+                break
+            }
+            if RaidMath.circlesInMeleeReach(
+                x1: player.x, z1: player.z, r1: player.radius,
+                x2: fido.x, z2: fido.z, r2: fido.radius
+            ) {
+                break
+            }
+        }
+        engine.setMove(dx: 0, dz: 0)
+        faceFido(engine, now: now)
+        return now
+    }
+
+    private func faceFido(_ engine: RaidSandboxEngine, now: TimeInterval) {
+        guard let player = engine.world.selfPlayer, let fido = engine.world.entity(id: "mob-3062") else { return }
+        engine.setFacing(RaidMath.facing(dx: fido.x - player.x, dz: fido.z - player.z))
+        engine.tick(dt: 0, now: now)
+    }
+
+    private func standAgainstFountain(_ engine: RaidSandboxEngine) -> TimeInterval {
+        guard let fountain = engine.world.entity(id: "item-3033") else {
+            XCTFail("missing fountain")
+            return 1
+        }
+        var now: TimeInterval = 1
+        for _ in 0..<200 {
+            walk(engine, towardX: 2, towardZ: 420, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+        }
+        for _ in 0..<800 {
+            walk(engine, towardX: fountain.x, towardZ: 420, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+        }
+        for _ in 0..<200 {
+            walk(engine, towardX: fountain.x, towardZ: fountain.z, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+        }
+        engine.setMove(dx: 0, dz: 0)
+        faceFountain(engine, now: now)
+        return now
+    }
+
+    private func faceFountain(_ engine: RaidSandboxEngine, now: TimeInterval) {
+        guard let player = engine.world.selfPlayer, let fountain = engine.world.entity(id: "item-3033") else { return }
+        engine.setFacing(RaidMath.facing(dx: fountain.x - player.x, dz: fountain.z - player.z))
+        engine.tick(dt: 0, now: now)
     }
 
     private func walk(_ engine: RaidSandboxEngine, towardX: Double, towardZ: Double, facing: Bool) {

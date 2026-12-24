@@ -24,7 +24,13 @@ enum RaidMath {
     static let defaultTickHz = 25.0
     static let walkSpeed = 24.0
     static let mobWalkSpeed = 14.0
-    static let meleeRoundSeconds = 2.0
+    /// Neo-Nilgiri `FightEvent.PULSE`: one fight round is `1,753 ms`.
+    static let fightRoundInterval: TimeInterval = 1.753
+    /// Character actions (drink, loot, pickup, cast, commands) share the fight-round cadence.
+    static let actionCadenceInterval: TimeInterval = 1.753
+    /// Kick wait / stun: three fight rounds (`5.259s`).
+    static let kickStunDuration: TimeInterval = 1.753 * 3.0
+    static let meleeRoundSeconds = fightRoundInterval
     static let bossMinRadius = 6.0
     static let npcDefaultRadius = 3.0
     static let npcDefaultHeight = 5.0

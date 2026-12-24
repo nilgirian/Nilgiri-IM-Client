@@ -8,7 +8,11 @@ final class RaidSandboxEngine {
     private var moveZ = 0.0
     private var pendingFacing: Double?
     private var lastMeleeAt: [String: TimeInterval] = [:]
+    private var nextActionAt: [String: TimeInterval] = [:]
+    private var waitNoticeUntil: [String: TimeInterval] = [:]
     private var stunUntil: [String: TimeInterval] = [:]
+    /// Last injected clock. `tick` / action methods keep this monotonic for tests.
+    private var clockNow: TimeInterval = 0
     private var ended = false
 
     var onLeave: (() -> Void)?
@@ -46,18 +50,19 @@ final class RaidSandboxEngine {
         append("Target: \(entity.label).")
     }
 
-    func tap(entityId: String) {
+    func tap(entityId: String, now: TimeInterval? = nil) {
+        let now = resolvedNow(now)
         guard let entity = world.entity(id: entityId) else { return }
         switch entity.kind {
         case .mob:
             setTarget(entityId)
         case .corpse:
-            perform(kind: "loot", targetId: entityId, spell: nil, aoe: nil, verb: nil, text: nil)
+            perform(kind: "loot", targetId: entityId, spell: nil, aoe: nil, verb: nil, text: nil, now: now)
         case .item:
             if entity.isGettable {
-                perform(kind: "pickup", targetId: entityId, spell: nil, aoe: nil, verb: nil, text: nil)
+                perform(kind: "pickup", targetId: entityId, spell: nil, aoe: nil, verb: nil, text: nil, now: now)
             } else if entity.isInteractive {
-                perform(kind: "use", targetId: entityId, spell: nil, aoe: nil, verb: "drink", text: nil)
+                perform(kind: "use", targetId: entityId, spell: nil, aoe: nil, verb: "drink", text: nil, now: now)
             } else {
                 append("\(entity.label) is an obstacle.")
             }
@@ -66,34 +71,36 @@ final class RaidSandboxEngine {
         }
     }
 
-    func hotButton(_ name: String) {
+    func hotButton(_ name: String, now: TimeInterval? = nil) {
+        let now = resolvedNow(now)
         switch name.lowercased() {
         case "attack":
-            perform(kind: "attack", targetId: world.targetedId, spell: nil, aoe: nil, verb: nil, text: nil)
+            perform(kind: "attack", targetId: world.targetedId, spell: nil, aoe: nil, verb: nil, text: nil, now: now)
         case "kick":
-            perform(kind: "cast", targetId: world.targetedId, spell: "kick", aoe: false, verb: nil, text: nil)
+            perform(kind: "cast", targetId: world.targetedId, spell: "kick", aoe: false, verb: nil, text: nil, now: now)
         case "heal":
-            perform(kind: "cast", targetId: supportTargetId(), spell: "heal", aoe: false, verb: nil, text: nil)
+            perform(kind: "cast", targetId: supportTargetId(), spell: "heal", aoe: false, verb: nil, text: nil, now: now)
         case "bless":
-            perform(kind: "cast", targetId: supportTargetId(), spell: "bless", aoe: false, verb: nil, text: nil)
+            perform(kind: "cast", targetId: supportTargetId(), spell: "bless", aoe: false, verb: nil, text: nil, now: now)
         case "fireball":
-            perform(kind: "cast", targetId: world.targetedId, spell: "fireball", aoe: true, verb: nil, text: nil)
+            perform(kind: "cast", targetId: world.targetedId, spell: "fireball", aoe: true, verb: nil, text: nil, now: now)
         case "loot", "use", "loot/use":
-            performContextUse()
+            performContextUse(now: now)
         case "leave":
-            perform(kind: "leave", targetId: nil, spell: nil, aoe: nil, verb: nil, text: nil)
+            perform(kind: "leave", targetId: nil, spell: nil, aoe: nil, verb: nil, text: nil, now: now)
         default:
             append("Unknown action \(name).")
         }
     }
 
-    func command(_ raw: String) {
+    func command(_ raw: String, now: TimeInterval? = nil) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.isEmpty == false else { return }
-        perform(kind: "command", targetId: nil, spell: nil, aoe: nil, verb: nil, text: text)
+        perform(kind: "command", targetId: nil, spell: nil, aoe: nil, verb: nil, text: text, now: resolvedNow(now))
     }
 
     func tick(dt: Double, now: TimeInterval) {
+        clockNow = now
         guard ended == false else { return }
         world.tick += 1
         world.expireAttackFlashes(now: now)
@@ -119,8 +126,10 @@ final class RaidSandboxEngine {
         spell: String?,
         aoe: Bool?,
         verb: String?,
-        text: String?
+        text: String?,
+        now: TimeInterval
     ) {
+        clockNow = now
         guard ended == false else { return }
         guard var player = world.selfPlayer else { return }
         if player.isDead, kind != "leave" {
@@ -138,19 +147,20 @@ final class RaidSandboxEngine {
 
         switch kind {
         case "attack":
-            melee(player: &player, targetId: targetId, damage: 12, stun: false, label: "hit")
+            melee(player: &player, targetId: targetId, damage: 12, stun: false, label: "hit", now: now)
         case "cast":
-            cast(player: &player, targetId: targetId, spell: spell ?? "", aoe: aoe ?? false)
+            cast(player: &player, targetId: targetId, spell: spell ?? "", aoe: aoe ?? false, now: now)
         case "loot":
-            loot(player: player, targetId: targetId)
+            loot(player: player, targetId: targetId, now: now)
         case "pickup":
-            pickup(player: player, targetId: targetId)
+            pickup(player: player, targetId: targetId, now: now)
         case "use":
-            use(player: &player, targetId: targetId, verb: verb ?? "drink")
+            use(player: &player, targetId: targetId, verb: verb ?? "drink", now: now)
         case "leave":
             leave(player: player)
         case "command":
-            runCommand(text ?? "", player: player)
+            runCommand(text ?? "", player: player, now: now)
+            return
         default:
             append("Unknown action.")
         }
@@ -159,19 +169,17 @@ final class RaidSandboxEngine {
         }
     }
 
-    private func performContextUse() {
+    private func performContextUse(now: TimeInterval) {
         guard let player = world.selfPlayer else { return }
         if let corpse = nearest(kind: .corpse, to: player), inReach(player, corpse) {
-            loot(player: player, targetId: corpse.id)
+            perform(kind: "loot", targetId: corpse.id, spell: nil, aoe: nil, verb: nil, text: nil, now: now)
             return
         }
         if let item = nearestInteractable(to: player) {
             if item.isGettable {
-                pickup(player: player, targetId: item.id)
+                perform(kind: "pickup", targetId: item.id, spell: nil, aoe: nil, verb: nil, text: nil, now: now)
             } else {
-                var mutable = player
-                use(player: &mutable, targetId: item.id, verb: "drink")
-                world.replace(mutable)
+                perform(kind: "use", targetId: item.id, spell: nil, aoe: nil, verb: "drink", text: nil, now: now)
             }
             return
         }
@@ -182,7 +190,21 @@ final class RaidSandboxEngine {
         append("Nothing to loot or use within 3 ft.")
     }
 
-    private func melee(player: inout RaidEntity, targetId: String?, damage: Double, stun: Bool, label: String) {
+    private func melee(
+        player: inout RaidEntity,
+        targetId: String?,
+        damage: Double,
+        stun: Bool,
+        label: String,
+        now: TimeInterval,
+        countsAsMeleeSwing: Bool = true
+    ) {
+        if countsAsMeleeSwing, rejectIfMeleeCooling(playerId: player.id, now: now) {
+            return
+        }
+        if rejectIfWaiting(playerId: player.id, now: now) {
+            return
+        }
         guard let targetId, var target = world.entity(id: targetId), target.kind == .mob, target.isDead == false else {
             append("You have no mob targeted.")
             return
@@ -205,7 +227,7 @@ final class RaidSandboxEngine {
         if stun {
             target = target.withFlag(RaidFlag.stunned, enabled: true)
             target.animState = .stun
-            stunUntil[target.id] = Date().timeIntervalSince1970 + 4
+            stunUntil[target.id] = now + RaidMath.kickStunDuration
             append("\(target.label) is stunned.")
         }
         if hp <= 0 {
@@ -213,9 +235,20 @@ final class RaidSandboxEngine {
         } else {
             world.replace(target)
         }
+        if countsAsMeleeSwing {
+            lastMeleeAt[player.id] = now
+        }
+        beginCadence(
+            playerId: player.id,
+            now: now,
+            lag: stun ? RaidMath.kickStunDuration : RaidMath.actionCadenceInterval
+        )
     }
 
-    private func cast(player: inout RaidEntity, targetId: String?, spell: String, aoe: Bool) {
+    private func cast(player: inout RaidEntity, targetId: String?, spell: String, aoe: Bool, now: TimeInterval) {
+        if rejectIfWaiting(playerId: player.id, now: now) {
+            return
+        }
         let manaCost: Double
         switch spell {
         case "heal": manaCost = 10
@@ -232,15 +265,15 @@ final class RaidSandboxEngine {
         }
 
         if spell == "heal" {
-            applySupport(player: &player, targetId: targetId, spell: "heal", manaCost: manaCost)
+            applySupport(player: &player, targetId: targetId, spell: "heal", manaCost: manaCost, now: now)
             return
         }
         if spell == "bless" {
-            applySupport(player: &player, targetId: targetId, spell: "bless", manaCost: manaCost)
+            applySupport(player: &player, targetId: targetId, spell: "bless", manaCost: manaCost, now: now)
             return
         }
         if spell == "kick" {
-            melee(player: &player, targetId: targetId, damage: 8, stun: true, label: "kick")
+            melee(player: &player, targetId: targetId, damage: 8, stun: true, label: "kick", now: now)
             return
         }
 
@@ -296,6 +329,7 @@ final class RaidSandboxEngine {
                     append("\(mob.label) is blocked from the blast.")
                 }
             }
+            beginCadence(playerId: player.id, now: now, lag: RaidMath.actionCadenceInterval)
             return
         }
 
@@ -320,14 +354,23 @@ final class RaidSandboxEngine {
             return
         }
         player.mana = (player.mana ?? 0) - manaCost
-        melee(player: &player, targetId: targetId, damage: 18, stun: false, label: "blast")
+        melee(
+            player: &player,
+            targetId: targetId,
+            damage: 18,
+            stun: false,
+            label: "blast",
+            now: now,
+            countsAsMeleeSwing: false
+        )
     }
 
     private func applySupport(
         player: inout RaidEntity,
         targetId: String?,
         spell: String,
-        manaCost: Double
+        manaCost: Double,
+        now: TimeInterval
     ) {
         let resolvedId = targetId ?? player.id
         if resolvedId == player.id {
@@ -339,6 +382,7 @@ final class RaidSandboxEngine {
             } else {
                 append("You bless yourself.")
             }
+            beginCadence(playerId: player.id, now: now, lag: RaidMath.actionCadenceInterval)
             return
         }
         guard let target = world.entity(id: resolvedId), target.kind == .player, target.isDead == false else {
@@ -376,9 +420,13 @@ final class RaidSandboxEngine {
         } else {
             append("You bless \(target.label).")
         }
+        beginCadence(playerId: player.id, now: now, lag: RaidMath.actionCadenceInterval)
     }
 
-    private func loot(player: RaidEntity, targetId: String?) {
+    private func loot(player: RaidEntity, targetId: String?, now: TimeInterval) {
+        if rejectIfWaiting(playerId: player.id, now: now) {
+            return
+        }
         guard player.isInitiator || player.id == world.initiatorId else {
             append("Only the raid initiator can loot.")
             return
@@ -401,9 +449,13 @@ final class RaidSandboxEngine {
         }
         world.remove(id: corpse.id)
         append("You loot the corpse of \(corpse.label).")
+        beginCadence(playerId: player.id, now: now, lag: RaidMath.actionCadenceInterval)
     }
 
-    private func pickup(player: RaidEntity, targetId: String?) {
+    private func pickup(player: RaidEntity, targetId: String?, now: TimeInterval) {
+        if rejectIfWaiting(playerId: player.id, now: now) {
+            return
+        }
         guard player.isInitiator || player.id == world.initiatorId else {
             append("Only the raid initiator can pick that up.")
             return
@@ -426,9 +478,13 @@ final class RaidSandboxEngine {
         }
         world.remove(id: item.id)
         append("You pick up \(item.label).")
+        beginCadence(playerId: player.id, now: now, lag: RaidMath.actionCadenceInterval)
     }
 
-    private func use(player: inout RaidEntity, targetId: String?, verb: String) {
+    private func use(player: inout RaidEntity, targetId: String?, verb: String, now: TimeInterval) {
+        if rejectIfWaiting(playerId: player.id, now: now) {
+            return
+        }
         guard let targetId, let item = world.entity(id: targetId), item.kind == .item else {
             append("There is nothing to use.")
             return
@@ -449,6 +505,7 @@ final class RaidSandboxEngine {
         if verb == "drink" {
             player.hp = min(player.maxHp ?? 100, (player.hp ?? 0) + 5)
         }
+        beginCadence(playerId: player.id, now: now, lag: RaidMath.actionCadenceInterval)
     }
 
     private func leave(player: RaidEntity) {
@@ -465,7 +522,7 @@ final class RaidSandboxEngine {
         append("You can leave at START, after the boss falls, or if you die.")
     }
 
-    private func runCommand(_ text: String, player: RaidEntity) {
+    private func runCommand(_ text: String, player: RaidEntity, now: TimeInterval) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
         let parts = lower.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -476,10 +533,18 @@ final class RaidSandboxEngine {
             leave(player: player)
             return
         }
+        if verb == "look" {
+            lookAround(player: player, rest: rest)
+            return
+        }
+        if verb == "inventory" {
+            append("You are empty handed.")
+            return
+        }
         if verb == "drink" {
             if let fountain = world.entities.first(where: { $0.label == "fountain" }) {
                 var mutable = player
-                use(player: &mutable, targetId: fountain.id, verb: "drink")
+                use(player: &mutable, targetId: fountain.id, verb: "drink", now: now)
                 world.replace(mutable)
             } else {
                 append("There is no fountain here.")
@@ -488,26 +553,26 @@ final class RaidSandboxEngine {
         }
         if verb == "loot" || verb == "get" || lower.contains("corpse") {
             if lower.contains("coin"), let coin = world.entities.first(where: { $0.label == "coin" }) {
-                pickup(player: player, targetId: coin.id)
+                pickup(player: player, targetId: coin.id, now: now)
                 return
             }
             if let corpse = nearest(kind: .corpse, to: player) {
-                loot(player: player, targetId: corpse.id)
+                loot(player: player, targetId: corpse.id, now: now)
             } else {
                 append("There is no corpse here.")
             }
             return
         }
         if verb == "hit" || verb == "kill" || verb == "attack" {
-            attackNamedOrTargeted(rest, player: player)
+            attackNamedOrTargeted(rest, player: player, now: now)
             return
         }
         if verb == "kick" {
             if rest.isEmpty == false {
-                attackNamedOrTargeted(rest, player: player, kick: true)
+                attackNamedOrTargeted(rest, player: player, kick: true, now: now)
             } else {
                 var mutable = player
-                cast(player: &mutable, targetId: world.targetedId, spell: "kick", aoe: false)
+                cast(player: &mutable, targetId: world.targetedId, spell: "kick", aoe: false, now: now)
                 world.replace(mutable)
             }
             return
@@ -518,7 +583,8 @@ final class RaidSandboxEngine {
                 player: &mutable,
                 targetId: verb == "fireball" ? world.targetedId : supportTargetId(),
                 spell: verb,
-                aoe: verb == "fireball"
+                aoe: verb == "fireball",
+                now: now
             )
             world.replace(mutable)
             return
@@ -528,23 +594,19 @@ final class RaidSandboxEngine {
             let aoe = rest.contains("fireball")
             let name = rest.replacingOccurrences(of: "'", with: "").split(separator: " ").first.map(String.init) ?? rest
             let targetId = (name == "heal" || name == "bless") ? supportTargetId() : world.targetedId
-            cast(player: &mutable, targetId: targetId, spell: name, aoe: aoe)
+            cast(player: &mutable, targetId: targetId, spell: name, aoe: aoe, now: now)
             world.replace(mutable)
             return
         }
-        if verb == "look" {
-            lookAround(player: player, rest: rest)
-            return
-        }
-        if verb == "inventory" {
-            append("You are empty handed.")
-            return
-        }
         // smile, flee, eat, quaff, recite, and any other typed line still enter the raid.
+        if rejectIfWaiting(playerId: player.id, now: now) {
+            return
+        }
         append(trimmed)
+        beginCadence(playerId: player.id, now: now, lag: RaidMath.actionCadenceInterval)
     }
 
-    private func attackNamedOrTargeted(_ name: String, player: RaidEntity, kick: Bool = false) {
+    private func attackNamedOrTargeted(_ name: String, player: RaidEntity, kick: Bool = false, now: TimeInterval) {
         let mob: RaidEntity?
         if name.isEmpty {
             if let id = world.targetedId {
@@ -568,9 +630,9 @@ final class RaidSandboxEngine {
         world.targetedId = mob.id
         var mutable = player
         if kick {
-            cast(player: &mutable, targetId: mob.id, spell: "kick", aoe: false)
+            cast(player: &mutable, targetId: mob.id, spell: "kick", aoe: false, now: now)
         } else {
-            melee(player: &mutable, targetId: mob.id, damage: 12, stun: false, label: "hit")
+            melee(player: &mutable, targetId: mob.id, damage: 12, stun: false, label: "hit", now: now)
         }
         world.replace(mutable)
     }
@@ -601,6 +663,47 @@ final class RaidSandboxEngine {
         } else {
             append("You see \(nearby.joined(separator: ", ")).")
         }
+    }
+
+    // MARK: - Cadence
+
+    private func resolvedNow(_ now: TimeInterval?) -> TimeInterval {
+        if let now {
+            clockNow = now
+            return now
+        }
+        return clockNow
+    }
+
+    /// True when this character is still inside the post-action wait.
+    @discardableResult
+    private func rejectIfWaiting(playerId: String, now: TimeInterval) -> Bool {
+        let readyAt = nextActionAt[playerId] ?? 0
+        guard now + 1e-9 < readyAt else { return false }
+        noteWait(playerId: playerId, now: now, readyAt: readyAt)
+        return true
+    }
+
+    /// True when this character already swung this fight round.
+    @discardableResult
+    private func rejectIfMeleeCooling(playerId: String, now: TimeInterval) -> Bool {
+        guard let last = lastMeleeAt[playerId] else { return false }
+        let readyAt = last + RaidMath.fightRoundInterval
+        guard now + 1e-9 < readyAt else { return false }
+        noteWait(playerId: playerId, now: now, readyAt: readyAt)
+        return true
+    }
+
+    private func noteWait(playerId: String, now: TimeInterval, readyAt: TimeInterval) {
+        if now + 1e-9 >= (waitNoticeUntil[playerId] ?? 0) {
+            append("Wait a moment.")
+            waitNoticeUntil[playerId] = readyAt
+        }
+    }
+
+    private func beginCadence(playerId: String, now: TimeInterval, lag: TimeInterval) {
+        nextActionAt[playerId] = now + lag
+        waitNoticeUntil[playerId] = 0
     }
 
     // MARK: - Simulation
@@ -690,8 +793,7 @@ final class RaidSandboxEngine {
                 fromX: mob.x, fromZ: mob.z, facing: mob.facing,
                 targetX: player.x, targetZ: player.z
             ) else { continue }
-            let last = lastMeleeAt[mob.id] ?? 0
-            if now - last < RaidMath.meleeRoundSeconds { continue }
+            if let last = lastMeleeAt[mob.id], now - last < RaidMath.fightRoundInterval { continue }
             lastMeleeAt[mob.id] = now
             world.flashAttacker(mob.id, now: now)
             var attacking = mob

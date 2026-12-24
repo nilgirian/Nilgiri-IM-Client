@@ -321,7 +321,7 @@ final class RaidSession: ObservableObject {
 
     func tapEntity(_ id: String) {
         if mode == .sandbox {
-            sandbox?.tap(entityId: id)
+            sandbox?.tap(entityId: id, now: Date().timeIntervalSince1970)
             pullSandbox()
             return
         }
@@ -346,7 +346,7 @@ final class RaidSession: ObservableObject {
 
     func hotButton(_ name: String) {
         if mode == .sandbox {
-            sandbox?.hotButton(name)
+            sandbox?.hotButton(name, now: Date().timeIntervalSince1970)
             pullSandbox()
             if sandbox?.isEnded == true {
                 ended = true
@@ -393,7 +393,7 @@ final class RaidSession: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.isEmpty == false else { return }
         if mode == .sandbox {
-            sandbox?.command(text)
+            sandbox?.command(text, now: Date().timeIntervalSince1970)
             pullSandbox()
             if sandbox?.isEnded == true {
                 ended = true
