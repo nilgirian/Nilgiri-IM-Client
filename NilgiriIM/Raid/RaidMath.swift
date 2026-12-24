@@ -44,9 +44,9 @@ enum RaidMath {
     /// Camera-orbit pitch rate at full D-pad deflection, radians per second.
     static let orbitPitchRate = 1.6
     static let defaultOrbitYaw = 0.0
-    /// Default 3rd-person elevation (~64°) so a 107.8 ft hemisphere sits ~100 ft above the floor.
-    static let defaultThirdPersonElevation = 1.12
-    static let defaultOrbitPitch = defaultThirdPersonElevation
+    /// Default 3rd-person elevation: 45° (`π / 4`) above the floor.
+    static let defaultOrbitPitch = Double.pi / 4
+    static let defaultThirdPersonElevation = defaultOrbitPitch
     /// 1st-person looks straight ahead at the horizon.
     static let defaultFirstPersonYaw = 0.0
     static let defaultFirstPersonPitch = 0.0
@@ -59,9 +59,10 @@ enum RaidMath {
     static let firstPersonPitchMax = 0.65
     /// 3rd-person look target and hemisphere centre, feet above the floor.
     static let thirdPersonTargetY = 3.0
-    /// Default hemisphere radius at `zoom = 1`. `R = 107.8 / zoom`.
-    /// `3.0 + 107.8 * sin(1.12) ≈ 100.0 ft` above the floor.
-    static let thirdPersonHemisphereRadius = 107.8
+    /// Default hemisphere radius at `zoom = 1`. `R = 97 / sin(π/4) ≈ 137.1787 ft`.
+    /// `3.0 + R * sin(π/4) = 100.0 ft` above the floor; horizontal distance is `97.0 ft`.
+    static let defaultThirdPersonRadius = 97.0 / sin(Double.pi / 4)
+    static let thirdPersonHemisphereRadius = defaultThirdPersonRadius
     static let thirdPersonRadiusMin = 20.0
     static let thirdPersonRadiusMax = 450.0
     static let defaultZoom = 1.0
@@ -495,6 +496,30 @@ enum RaidMath {
         wrapAngle(playerFacing + orbitYaw)
     }
 
+    /// Room-North heading from `START` toward the boss's initial position.
+    /// Defaults to `0` (`+X`) when no boss is present or the two points coincide.
+    static func roomNorthHeading(
+        startX: Double,
+        startZ: Double,
+        bossX: Double?,
+        bossZ: Double?
+    ) -> Double {
+        guard let bossX, let bossZ else { return 0 }
+        let dx = bossX - startX
+        let dz = bossZ - startZ
+        if hypot(dx, dz) < 1e-9 {
+            return 0
+        }
+        return atan2(dz, dx)
+    }
+
+    /// Screen-space clockwise rotation for an upward-pointing North needle.
+    /// SceneKit yaw increases clockwise, so `northHeading - cameraLookYaw`:
+    /// looking at the boss yields `0` (needle up); turning right swings the needle left.
+    static func compassNeedleAngle(northHeading: Double, cameraLookYaw: Double) -> Double {
+        wrapAngle(northHeading - cameraLookYaw)
+    }
+
     /// Position yaw of the 3rd-person camera. `playerFacing + π + orbitYaw` sits behind the player.
     static func lockedCameraPositionYaw(playerFacing: Double, orbitYaw: Double) -> Double {
         wrapAngle(playerFacing + .pi + orbitYaw)
@@ -514,7 +539,7 @@ enum RaidMath {
         clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
     }
 
-    /// Hemisphere radius. Default `zoom = 1` yields `R = 107.8 ft`.
+    /// Hemisphere radius. Default `zoom = 1` yields `R ≈ 137.1787 ft`.
     static func thirdPersonRadius(zoom: Double) -> Double {
         thirdPersonHemisphereRadius / clampZoom(zoom)
     }
@@ -526,7 +551,7 @@ enum RaidMath {
             playerZ: 0,
             playerFacing: 0,
             orbitYaw: defaultOrbitYaw,
-            elevation: defaultThirdPersonElevation,
+            elevation: defaultOrbitPitch,
             zoom: defaultZoom
         ).y
     }

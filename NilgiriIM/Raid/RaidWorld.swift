@@ -100,6 +100,8 @@ struct RaidWorld: Equatable {
     var map: RaidMapInfo
     var startX: Double
     var startZ: Double
+    /// Fixed heading from `START` toward the boss's spawn. Stays put if the boss chases.
+    var roomNorthHeading: Double
     var tickHz: Double
     var tick: Int
     var entities: [RaidEntity]
@@ -133,6 +135,21 @@ struct RaidWorld: Equatable {
 
     var bossAlive: Bool {
         entities.contains { $0.kind == .mob && $0.isBoss && $0.isDead == false }
+    }
+
+    var boss: RaidEntity? {
+        entities.first { $0.kind == .mob && $0.isBoss }
+    }
+
+    /// Heading from `START` toward a boss spawn. `0` (`+X`) when no boss is present.
+    static func northHeading(startX: Double, startZ: Double, entities: [RaidEntity]) -> Double {
+        let boss = entities.first { $0.kind == .mob && $0.isBoss }
+        return RaidMath.roomNorthHeading(
+            startX: startX,
+            startZ: startZ,
+            bossX: boss?.x,
+            bossZ: boss?.z
+        )
     }
 
     func entity(id: String) -> RaidEntity? {
@@ -263,6 +280,11 @@ struct RaidWorld: Equatable {
             ),
             startX: blueprint.startX,
             startZ: blueprint.startZ,
+            roomNorthHeading: northHeading(
+                startX: blueprint.startX,
+                startZ: blueprint.startZ,
+                entities: entities
+            ),
             tickHz: RaidMath.defaultTickHz,
             tick: 0,
             entities: entities,
