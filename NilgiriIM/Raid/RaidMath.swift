@@ -26,8 +26,22 @@ enum RaidMath {
     static let corpseHalfExtent = 1.0
     /// ±60° (120° total) forward wedge used for attacks, targeted skills, and object use.
     static let facingHalfAngle = Double.pi / 3
+    /// Front quarter-slice (`[-π/4, +π/4]`) painted yellow on cylinders and cones.
+    static let frontQuarterHalfAngle = Double.pi / 4
     /// Targeted heal/bless reach for another player.
     static let supportRange = 25.0
+    /// Tank-style turn rate at full D-pad deflection, radians per second.
+    static let turnRate = 2.2
+    /// Camera-orbit yaw rate at full D-pad deflection, radians per second.
+    static let orbitYawRate = 2.2
+    /// Camera-orbit pitch rate at full D-pad deflection, radians per second.
+    static let orbitPitchRate = 1.6
+    static let defaultOrbitYaw = 0.0
+    static let defaultOrbitPitch = 0.35
+    static let thirdPersonPitchMin = -0.15
+    static let thirdPersonPitchMax = 1.15
+    static let firstPersonPitchMin = -0.65
+    static let firstPersonPitchMax = 0.65
 
     static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
         Swift.min(Swift.max(value, lo), hi)
@@ -257,6 +271,84 @@ enum RaidMath {
             padY * forward.x + padX * right.x,
             padY * forward.z + padX * right.z
         )
+    }
+
+    /// Walk / backpedal along `facing`. `padY > 0` is Up (forward); `padY < 0` is Down (backpedal).
+    /// Facing itself is unchanged so Down keeps the yellow front pointed at a mob.
+    static func facingRelativeMove(padY: Double, facing: Double) -> (dx: Double, dz: Double) {
+        let throttle = clamp(padY, min: -1, max: 1)
+        return (throttle * cos(facing), throttle * sin(facing))
+    }
+
+    /// Steer `facing` with D-pad Left/Right. `padX > 0` is Right and increases facing
+    /// toward `+Z` from `+X` (`+turnRate * dt`). `padX < 0` is Left and decreases facing.
+    static func steerFacing(
+        facing: Double,
+        padX: Double,
+        dt: Double,
+        turnRate: Double = turnRate
+    ) -> Double {
+        wrapAngle(facing + turnRate * clamp(padX, min: -1, max: 1) * dt)
+    }
+
+    /// Combined tank steering: turn first, then walk / backpedal along the new facing.
+    static func applyTankSteer(
+        facing: Double,
+        padX: Double,
+        padY: Double,
+        dt: Double,
+        turnRate: Double = turnRate
+    ) -> (facing: Double, dx: Double, dz: Double) {
+        let nextFacing = steerFacing(facing: facing, padX: padX, dt: dt, turnRate: turnRate)
+        let move = facingRelativeMove(padY: padY, facing: nextFacing)
+        return (nextFacing, move.dx, move.dz)
+    }
+
+    /// Look yaw for a camera locked behind the player. `orbitYaw = 0` looks along `playerFacing`.
+    static func lockedCameraLookYaw(playerFacing: Double, orbitYaw: Double) -> Double {
+        wrapAngle(playerFacing + orbitYaw)
+    }
+
+    /// Position yaw of the 3rd-person camera. `playerFacing + π + orbitYaw` sits behind the player.
+    static func lockedCameraPositionYaw(playerFacing: Double, orbitYaw: Double) -> Double {
+        wrapAngle(playerFacing + .pi + orbitYaw)
+    }
+
+    /// Floor-plane offset from the player to the 3rd-person camera at `distance`.
+    static func thirdPersonCameraOffset(
+        playerFacing: Double,
+        orbitYaw: Double,
+        distance: Double
+    ) -> (x: Double, z: Double) {
+        let yaw = lockedCameraPositionYaw(playerFacing: playerFacing, orbitYaw: orbitYaw)
+        return (cos(yaw) * distance, sin(yaw) * distance)
+    }
+
+    static func clampOrbitPitch(_ pitch: Double, firstPerson: Bool) -> Double {
+        if firstPerson {
+            return clamp(pitch, min: firstPersonPitchMin, max: firstPersonPitchMax)
+        }
+        return clamp(pitch, min: thirdPersonPitchMin, max: thirdPersonPitchMax)
+    }
+
+    /// D-pad camera-orbit: Left/Right change `orbitYaw`, Up/Down change `orbitPitch`.
+    /// Player movement stays zero while this mode is active.
+    static func applyCameraOrbit(
+        padX: Double,
+        padY: Double,
+        orbitYaw: Double,
+        orbitPitch: Double,
+        dt: Double,
+        firstPerson: Bool,
+        yawRate: Double = orbitYawRate,
+        pitchRate: Double = orbitPitchRate
+    ) -> (orbitYaw: Double, orbitPitch: Double) {
+        let nextYaw = wrapAngle(orbitYaw + yawRate * clamp(padX, min: -1, max: 1) * dt)
+        let nextPitch = clampOrbitPitch(
+            orbitPitch + pitchRate * clamp(padY, min: -1, max: 1) * dt,
+            firstPerson: firstPerson
+        )
+        return (nextYaw, nextPitch)
     }
 
     /// SceneKit `eulerAngles.y = θ` rotates local `+X` to `(cos θ, 0, −sin θ)`.

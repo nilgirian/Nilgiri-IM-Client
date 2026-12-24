@@ -85,6 +85,112 @@ final class RaidMathTests: XCTestCase {
         )
     }
 
+    func testFacingRelativeForwardAndBackpedal() {
+        let forward = RaidMath.facingRelativeMove(padY: 1, facing: 0)
+        XCTAssertEqual(forward.dx, 1, accuracy: 1e-9)
+        XCTAssertEqual(forward.dz, 0, accuracy: 1e-9)
+
+        let back = RaidMath.facingRelativeMove(padY: -1, facing: 0)
+        XCTAssertEqual(back.dx, -1, accuracy: 1e-9)
+        XCTAssertEqual(back.dz, 0, accuracy: 1e-9)
+
+        let north = RaidMath.facingRelativeMove(padY: 1, facing: .pi / 2)
+        XCTAssertEqual(north.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(north.dz, 1, accuracy: 1e-9)
+    }
+
+    func testRightTurnIncreasesFacingTowardPlusZ() {
+        // SceneKit +X forward, +Z right: Right increases facing.
+        let turned = RaidMath.steerFacing(facing: 0, padX: 1, dt: 0.25)
+        XCTAssertEqual(turned, RaidMath.turnRate * 0.25, accuracy: 1e-9)
+        XCTAssertGreaterThan(turned, 0)
+        XCTAssertGreaterThan(sin(turned), 0, "Right turn from +X must swing toward +Z")
+        XCTAssertGreaterThan(cos(turned), 0)
+
+        let left = RaidMath.steerFacing(facing: 0, padX: -1, dt: 0.25)
+        XCTAssertEqual(left, -RaidMath.turnRate * 0.25, accuracy: 1e-9)
+        XCTAssertLessThan(sin(left), 0)
+    }
+
+    func testTankSteerWalksForwardWhileTurningRight() {
+        let steered = RaidMath.applyTankSteer(facing: 0, padX: 1, padY: 1, dt: 0.2)
+        XCTAssertGreaterThan(steered.facing, 0)
+        XCTAssertEqual(steered.dx, cos(steered.facing), accuracy: 1e-9)
+        XCTAssertEqual(steered.dz, sin(steered.facing), accuracy: 1e-9)
+        XCTAssertGreaterThan(steered.dz, 0)
+
+        let backpedal = RaidMath.applyTankSteer(facing: 0.4, padX: 0, padY: -1, dt: 0.2)
+        XCTAssertEqual(backpedal.facing, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(backpedal.dx, -cos(0.4), accuracy: 1e-9)
+        XCTAssertEqual(backpedal.dz, -sin(0.4), accuracy: 1e-9)
+    }
+
+    func testLockedCameraSitsBehindPlayerFacing() {
+        XCTAssertEqual(RaidMath.lockedCameraLookYaw(playerFacing: 0, orbitYaw: 0), 0, accuracy: 1e-9)
+        XCTAssertEqual(
+            RaidMath.lockedCameraPositionYaw(playerFacing: 0, orbitYaw: 0),
+            Double.pi,
+            accuracy: 1e-9
+        )
+
+        let behind = RaidMath.thirdPersonCameraOffset(playerFacing: 0, orbitYaw: 0, distance: 22)
+        XCTAssertEqual(behind.x, -22, accuracy: 1e-9)
+        XCTAssertEqual(behind.z, 0, accuracy: 1e-9)
+
+        let facing = 0.7
+        let orbit = 0.3
+        XCTAssertEqual(
+            RaidMath.lockedCameraLookYaw(playerFacing: facing, orbitYaw: orbit),
+            facing + orbit,
+            accuracy: 1e-9
+        )
+        XCTAssertEqual(
+            RaidMath.wrapAngle(RaidMath.lockedCameraPositionYaw(playerFacing: facing, orbitYaw: orbit)),
+            RaidMath.wrapAngle(facing + .pi + orbit),
+            accuracy: 1e-9
+        )
+        let offset = RaidMath.thirdPersonCameraOffset(playerFacing: facing, orbitYaw: orbit, distance: 10)
+        let look = RaidMath.lockedCameraLookYaw(playerFacing: facing, orbitYaw: orbit)
+        XCTAssertEqual(offset.x, -cos(look) * 10, accuracy: 1e-9)
+        XCTAssertEqual(offset.z, -sin(look) * 10, accuracy: 1e-9)
+    }
+
+    func testCameraOrbitModeMovesRelativeOffsetAndClampsPitch() {
+        let orbited = RaidMath.applyCameraOrbit(
+            padX: 1,
+            padY: 1,
+            orbitYaw: 0,
+            orbitPitch: RaidMath.defaultOrbitPitch,
+            dt: 0.25,
+            firstPerson: false
+        )
+        XCTAssertEqual(orbited.orbitYaw, RaidMath.orbitYawRate * 0.25, accuracy: 1e-9)
+        XCTAssertGreaterThan(orbited.orbitPitch, RaidMath.defaultOrbitPitch)
+
+        let lockedYaw = orbited.orbitYaw
+        let lockedPitch = orbited.orbitPitch
+        // Unhighlighting camera-orbit leaves the relative offset in place; tank
+        // steering changes player facing, not the locked orbit.
+        let steered = RaidMath.applyTankSteer(facing: 0, padX: -1, padY: 1, dt: 0.25)
+        XCTAssertNotEqual(steered.facing, 0)
+        XCTAssertEqual(lockedYaw, orbited.orbitYaw, accuracy: 1e-9)
+        XCTAssertEqual(lockedPitch, orbited.orbitPitch, accuracy: 1e-9)
+        XCTAssertEqual(
+            RaidMath.lockedCameraLookYaw(playerFacing: steered.facing, orbitYaw: lockedYaw),
+            RaidMath.wrapAngle(steered.facing + lockedYaw),
+            accuracy: 1e-9
+        )
+
+        let high = RaidMath.applyCameraOrbit(
+            padX: 0, padY: 1, orbitYaw: 0, orbitPitch: 1.1, dt: 1, firstPerson: false
+        )
+        XCTAssertEqual(high.orbitPitch, RaidMath.thirdPersonPitchMax, accuracy: 1e-9)
+        let low = RaidMath.applyCameraOrbit(
+            padX: 0, padY: -1, orbitYaw: 0, orbitPitch: -0.1, dt: 1, firstPerson: false
+        )
+        XCTAssertEqual(low.orbitPitch, RaidMath.thirdPersonPitchMin, accuracy: 1e-9)
+    }
+
     func testCameraRelativeDPadLookingAlongPlusX() {
         // Spawn camera looks down the room toward +x. Right-handed SceneKit:
         // right = forward × up = (1,0,0) × (0,1,0) = (0,0,1) = +z.

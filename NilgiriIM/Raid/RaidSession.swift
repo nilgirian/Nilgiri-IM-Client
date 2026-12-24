@@ -20,8 +20,11 @@ final class RaidSession: ObservableObject {
     @Published var logLines: [String] = []
     @Published var mode: RaidPlayMode = .sandbox
     @Published var cameraMode: RaidCameraMode = .thirdPerson
-    /// Independent look yaw. Starts at `0` (down the room toward `+x`).
-    @Published var cameraYaw: Double = 0
+    /// Offset from `player.facing`. `0` locks the camera directly behind the player.
+    @Published var orbitYaw: Double = RaidMath.defaultOrbitYaw
+    @Published var orbitPitch: Double = RaidMath.defaultOrbitPitch
+    /// When true, the D-pad orbits the camera instead of moving the player.
+    @Published var cameraOrbitActive = false
     @Published var status: String = "Sandbox"
     @Published var liveHost: String = "127.0.0.1"
     @Published var liveToken: String = ""
@@ -38,7 +41,9 @@ final class RaidSession: ObservableObject {
     private var moveZ = 0.0
     private var padX = 0.0
     private var padY = 0.0
+    private var steerFacing = 0.0
     private var lastSentMove = (dx: 0.0, dz: 0.0)
+    private var lastSentFacing: Double?
     var onDismiss: (() -> Void)?
 
     init(playerName: String) {
@@ -67,9 +72,10 @@ final class RaidSession: ObservableObject {
         sandbox = engine
         world = engine.world
         logLines = Array(engine.log.suffix(3))
-        cameraYaw = 0
+        resetCameraLock()
         padX = 0
         padY = 0
+        steerFacing = world.selfPlayer?.facing ?? 0
         setMove(dx: 0, dz: 0)
         startLoop()
     }
@@ -107,9 +113,11 @@ final class RaidSession: ObservableObject {
             }
         }
         socket = client
-        cameraYaw = 0
+        resetCameraLock()
         padX = 0
         padY = 0
+        steerFacing = world.selfPlayer?.facing ?? 0
+        lastSentFacing = nil
         setMove(dx: 0, dz: 0)
         client.connect(url: url, token: token)
         startLoop()
@@ -127,16 +135,33 @@ final class RaidSession: ObservableObject {
         sandbox = nil
     }
 
-    /// D-pad axes: `padX > 0` is Right, `padY > 0` is Up. Converted with the current camera yaw.
+    /// D-pad axes: `padX > 0` is Right, `padY > 0` is Up.
+    /// Camera-orbit mode uses these to move the camera; otherwise they steer the player.
     func setPadMove(padX: Double, padY: Double) {
         self.padX = padX
         self.padY = padY
-        applyCameraRelativeMove()
+        if cameraOrbitActive || (abs(padX) < 1e-9 && abs(padY) < 1e-9) {
+            applyControls(dt: 0)
+        }
     }
 
-    func adjustCameraYaw(by delta: Double) {
-        cameraYaw = RaidMath.wrapAngle(cameraYaw + delta)
-        applyCameraRelativeMove()
+    func toggleCameraOrbit() {
+        cameraOrbitActive.toggle()
+        if cameraOrbitActive {
+            setMove(dx: 0, dz: 0)
+            sandbox?.setFacing(steerFacing)
+        }
+    }
+
+    func adjustOrbitYaw(by delta: Double) {
+        orbitYaw = RaidMath.wrapAngle(orbitYaw + delta)
+    }
+
+    func adjustOrbitPitch(by delta: Double) {
+        orbitPitch = RaidMath.clampOrbitPitch(
+            orbitPitch + delta,
+            firstPerson: cameraMode == .firstPerson
+        )
     }
 
     func setMove(dx: Double, dz: Double) {
@@ -144,14 +169,55 @@ final class RaidSession: ObservableObject {
         moveX = normalized.dx
         moveZ = normalized.dz
         sandbox?.setMove(dx: moveX, dz: moveZ)
+        sandbox?.setFacing(steerFacing)
         if mode == .live {
             sendLiveMoveIfNeeded()
         }
     }
 
-    private func applyCameraRelativeMove() {
-        let worldMove = RaidMath.cameraRelativeMove(padX: padX, padY: padY, cameraYaw: cameraYaw)
-        setMove(dx: worldMove.dx, dz: worldMove.dz)
+    private func resetCameraLock() {
+        orbitYaw = RaidMath.defaultOrbitYaw
+        orbitPitch = RaidMath.defaultOrbitPitch
+        cameraOrbitActive = false
+    }
+
+    /// Integrate D-pad steering or camera orbit for this frame.
+    private func applyControls(dt: Double) {
+        if cameraOrbitActive {
+            if dt > 0 {
+                let next = RaidMath.applyCameraOrbit(
+                    padX: padX,
+                    padY: padY,
+                    orbitYaw: orbitYaw,
+                    orbitPitch: orbitPitch,
+                    dt: dt,
+                    firstPerson: cameraMode == .firstPerson
+                )
+                orbitYaw = next.orbitYaw
+                orbitPitch = next.orbitPitch
+            }
+            setMove(dx: 0, dz: 0)
+            return
+        }
+
+        if let player = world.selfPlayer, player.movementLocked == false, dt > 0 {
+            let steered = RaidMath.applyTankSteer(
+                facing: steerFacing,
+                padX: padX,
+                padY: padY,
+                dt: dt
+            )
+            steerFacing = steered.facing
+            setMove(dx: steered.dx, dz: steered.dz)
+            if mode == .live, var livePlayer = world.selfPlayer {
+                livePlayer.facing = steerFacing
+                world.replace(livePlayer)
+            }
+            return
+        }
+
+        let move = RaidMath.facingRelativeMove(padY: padY, facing: steerFacing)
+        setMove(dx: move.dx, dz: move.dz)
     }
 
     func tapEntity(_ id: String) {
@@ -241,6 +307,7 @@ final class RaidSession: ObservableObject {
 
     func toggleCamera() {
         cameraMode = cameraMode == .thirdPerson ? .firstPerson : .thirdPerson
+        orbitPitch = RaidMath.clampOrbitPitch(orbitPitch, firstPerson: cameraMode == .firstPerson)
     }
 
     func dismiss() {
@@ -273,6 +340,7 @@ final class RaidSession: ObservableObject {
                 aoeVisual: nil
             )
             status = "Live · room \(message.roomId)"
+            steerFacing = world.selfPlayer?.facing ?? 0
             appendLog("Raid started.")
         case .stateTick(let message):
             world.tick = message.tick
@@ -307,6 +375,10 @@ final class RaidSession: ObservableObject {
         world.entities = next
         if let targeted = world.targetedId, world.entity(id: targeted) == nil {
             world.targetedId = nil
+        }
+        if mode == .live, var player = world.selfPlayer, player.movementLocked == false {
+            player.facing = steerFacing
+            world.replace(player)
         }
     }
 
@@ -347,12 +419,13 @@ final class RaidSession: ObservableObject {
     }
 
     private func sendLiveMoveIfNeeded() {
-        let facing: Double? = hypot(moveX, moveZ) > 0.05 ? RaidMath.facing(dx: moveX, dz: moveZ) : world.selfPlayer?.facing
-        if abs(moveX - lastSentMove.dx) > 0.01 || abs(moveZ - lastSentMove.dz) > 0.01 {
+        let facing = steerFacing
+        let moveChanged = abs(moveX - lastSentMove.dx) > 0.01 || abs(moveZ - lastSentMove.dz) > 0.01
+        let facingChanged = lastSentFacing.map { abs(RaidMath.wrapAngle(facing - $0)) > 0.01 } ?? true
+        if moveChanged || facingChanged || hypot(moveX, moveZ) > 0.05 {
             socket?.sendMove(dx: moveX, dz: moveZ, facing: facing)
             lastSentMove = (moveX, moveZ)
-        } else if hypot(moveX, moveZ) > 0.05 {
-            socket?.sendMove(dx: moveX, dz: moveZ, facing: facing)
+            lastSentFacing = facing
         }
     }
 
@@ -405,14 +478,18 @@ final class RaidSession: ObservableObject {
         }
         let dt = min(0.1, link.timestamp - lastTick)
         lastTick = link.timestamp
+        applyControls(dt: dt)
         if mode == .sandbox, let sandbox {
             sandbox.tick(dt: dt, now: Date().timeIntervalSince1970)
             pullSandbox()
+            if let facing = world.selfPlayer?.facing {
+                steerFacing = facing
+            }
         } else if var visual = world.aoeVisual {
             visual.remaining -= dt
             world.aoeVisual = visual.remaining > 0 ? visual : nil
         }
-        if mode == .live, hypot(moveX, moveZ) > 0.05 {
+        if mode == .live {
             sendLiveMoveIfNeeded()
         }
     }

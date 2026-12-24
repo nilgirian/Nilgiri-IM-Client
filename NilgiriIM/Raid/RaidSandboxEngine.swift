@@ -6,6 +6,7 @@ final class RaidSandboxEngine {
     private(set) var log: [String] = []
     private var moveX = 0.0
     private var moveZ = 0.0
+    private var pendingFacing: Double?
     private var lastMeleeAt: [String: TimeInterval] = [:]
     private var stunUntil: [String: TimeInterval] = [:]
     private var ended = false
@@ -24,6 +25,11 @@ final class RaidSandboxEngine {
         let normalized = RaidMath.normalizeMove(dx: dx, dz: dz)
         moveX = normalized.dx
         moveZ = normalized.dz
+    }
+
+    /// Independent look direction. Backpedaling keeps this facing instead of flipping it.
+    func setFacing(_ facing: Double) {
+        pendingFacing = RaidMath.wrapAngle(facing)
     }
 
     func setTarget(_ entityId: String) {
@@ -605,6 +611,9 @@ final class RaidSandboxEngine {
             world.replace(player)
             return
         }
+        if let pendingFacing {
+            player.facing = pendingFacing
+        }
         let speed = RaidMath.walkSpeed * dt
         let stepX = moveX * speed
         let stepZ = moveZ * speed
@@ -623,7 +632,6 @@ final class RaidSandboxEngine {
         next = collideBoxes(x: next.x, z: next.z, radius: player.radius)
         player.x = next.x
         player.z = next.z
-        player.facing = RaidMath.facing(dx: moveX, dz: moveZ)
         player.animState = .walk
         if var mv = player.mv {
             mv = max(0, mv - dt)
