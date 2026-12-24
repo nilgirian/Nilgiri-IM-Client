@@ -22,11 +22,19 @@ final class RaidSceneController: NSObject {
     private var northWall: SCNNode?
     private lazy var hexFloorTexture = makeHexFloorTexture()
     private lazy var brickWallTexture = makeBrickWallTexture()
+    /// Rasterized floating-label bitmaps keyed by the displayed string.
+    private var labelImageCache: [String: UIImage] = [:]
+    /// Last label text applied to each entity, so geometry rebuilds only on change.
+    private var appliedLabelTexts: [String: String] = [:]
+    /// Twice the old `SCNText` world height (`6 pt × 0.35 ≈ 2.1 ft`).
+    private static let labelWorldHeight: CGFloat = 4.4
+    /// Gap between the top of the body and the bottom of the 2× label plane.
+    private static let labelClearance: Float = 0.5
 
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
     var orbitYaw: Float = 0
-    /// 3rd-person elevation in radians. Default `1.12` sits ~150 ft above the floor.
+    /// 3rd-person elevation in radians. Default `1.12` sits ~100 ft above the floor.
     var orbitPitch: Float = Float(RaidMath.defaultOrbitPitch)
     var zoom: Float = Float(RaidMath.defaultZoom)
 
@@ -61,6 +69,7 @@ final class RaidSceneController: NSObject {
             node.removeFromParentNode()
             entityNodes[id] = nil
             bodyKeys[id] = nil
+            appliedLabelTexts[id] = nil
         }
 
         if let targeted = world.targetedId, let entity = world.entity(id: targeted) {
@@ -126,7 +135,7 @@ final class RaidSceneController: NSObject {
         scene.rootNode.addChildNode(sun)
 
         scene.background.contents = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
-        // Keep the 1000×500 room readable from the ~150–450 ft tactical camera.
+        // Keep the 1000×500 room readable from the ~100–450 ft tactical camera.
         scene.fogStartDistance = 900
         scene.fogEndDistance = 1900
         scene.fogColor = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
@@ -507,6 +516,7 @@ final class RaidSceneController: NSObject {
         let label = makeLabel(entity.label)
         label.name = "label"
         root.addChildNode(label)
+        appliedLabelTexts[entity.id] = entity.label
         applyGeometry(body: body, entity: entity)
         return root
     }
@@ -520,10 +530,13 @@ final class RaidSceneController: NSObject {
             tint(body: body, entity: entity)
         }
         if let label = node.childNode(withName: "label", recursively: false) {
-            label.position = SCNVector3(0, Float(entity.height) + 1.4, 0)
-            if let text = label.geometry as? SCNText, (text.string as? String) != entity.label {
-                text.string = entity.label
+            if appliedLabelTexts[entity.id] != entity.label {
+                applyLabel(label, text: entity.label)
+                appliedLabelTexts[entity.id] = entity.label
             }
+            // Plane pivot is the centre, so lift by half the 2× height plus clearance.
+            let labelY = Float(entity.height) + Self.labelClearance + Float(Self.labelWorldHeight / 2)
+            label.position = SCNVector3(0, labelY, 0)
         }
         if entity.kind == .player, cameraMode == .firstPerson, entity.id == selfId {
             node.childNode(withName: "body", recursively: false)?.isHidden = true
@@ -623,17 +636,67 @@ final class RaidSceneController: NSObject {
     }
 
     private func makeLabel(_ text: String) -> SCNNode {
-        let geometry = SCNText(string: text, extrusionDepth: 0.15)
-        geometry.font = UIFont.systemFont(ofSize: 6, weight: .semibold)
-        geometry.flatness = 0.2
-        geometry.firstMaterial?.diffuse.contents = UIColor.white
-        geometry.firstMaterial?.lightingModel = .constant
-        let node = SCNNode(geometry: geometry)
-        let (minBound, maxBound) = node.boundingBox
-        node.pivot = SCNMatrix4MakeTranslation((minBound.x + maxBound.x) / 2, minBound.y, 0)
-        node.scale = SCNVector3(0.35, 0.35, 0.35)
+        let node = SCNNode()
         node.constraints = [SCNBillboardConstraint()]
+        applyLabel(node, text: text)
         return node
+    }
+
+    /// Billboarded plane sized to the cached high-DPI outlined label image.
+    private func applyLabel(_ node: SCNNode, text: String) {
+        let image = cachedLabelImage(text)
+        let aspect = image.size.width / max(image.size.height, 1)
+        let height = Self.labelWorldHeight
+        let width = height * aspect
+        let plane: SCNPlane
+        if let existing = node.geometry as? SCNPlane {
+            plane = existing
+            plane.width = width
+            plane.height = height
+        } else {
+            plane = SCNPlane(width: width, height: height)
+            node.geometry = plane
+        }
+        let material = plane.firstMaterial ?? SCNMaterial()
+        material.diffuse.contents = image
+        material.lightingModel = .constant
+        material.isDoubleSided = true
+        material.writesToDepthBuffer = false
+        material.readsFromDepthBuffer = true
+        material.blendMode = .alpha
+        material.transparencyMode = .aOne
+        plane.materials = [material]
+        node.renderingOrder = 10
+    }
+
+    /// White bold text with a crisp black CoreText stroke on a transparent bitmap.
+    private func cachedLabelImage(_ text: String) -> UIImage {
+        if let cached = labelImageCache[text] {
+            return cached
+        }
+        let font = UIFont.systemFont(ofSize: 72, weight: .bold)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor.white,
+            .strokeColor: UIColor.black,
+            .strokeWidth: -8.0
+        ]
+        let attributed = NSAttributedString(string: text.isEmpty ? " " : text, attributes: attributes)
+        let textSize = attributed.size()
+        let padding: CGFloat = 12
+        let size = CGSize(
+            width: max(1, ceil(textSize.width + padding * 2)),
+            height: max(1, ceil(textSize.height + padding * 2))
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { _ in
+            attributed.draw(at: CGPoint(x: padding, y: padding))
+        }
+        labelImageCache[text] = image
+        return image
     }
 
     private func updateCamera(world: RaidWorld) {
