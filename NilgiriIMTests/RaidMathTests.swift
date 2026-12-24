@@ -622,6 +622,20 @@ final class RaidMathTests: XCTestCase {
         XCTAssertLessThanOrEqual(resetHeight, 152)
     }
 
+    func testHexFloorAndBrickWallRepeatsKeepWorldTileSizes() {
+        XCTAssertEqual(RaidMath.hexFloorWidth, 6.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.hexFloorCircumradius, 6.0 / 3.0.squareRoot(), accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.hexFloorTileWorldW, 6.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.hexFloorTileWorldH, 3.0.squareRoot() * 6.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.brickWidth, 4.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.brickHeight, 1.5, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.brickTileWorldW, 4.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.brickTileWorldH, 3.0, accuracy: 1e-9)
+
+        assertHexAndBrickSizes(mapLength: 1000, mapWidth: 500, wallHeight: 50)
+        assertHexAndBrickSizes(mapLength: 240, mapWidth: 180, wallHeight: 36)
+    }
+
     func testSandboxStrafeMovesWithoutChangingFacing() {
         let engine = RaidSandboxEngine(playerName: "Nilgirian")
         let start = engine.world.selfPlayer
@@ -635,6 +649,35 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(moved?.facing ?? -1, 0, accuracy: 1e-9)
         XCTAssertEqual(moved?.x ?? -1, start?.x ?? 0, accuracy: 1e-6)
         XCTAssertGreaterThan(moved?.z ?? 0, startZ)
+    }
+
+    /// Floor `SCNPlane` maps `S` to `mapLength` and `T` to `mapWidth`.
+    /// North/South walls are `mapLength` long; East/West walls are `mapWidth` long.
+    private func assertHexAndBrickSizes(mapLength: Double, mapWidth: Double, wallHeight: Double) {
+        let hex = RaidMath.hexFloorRepeat(mapLength: mapLength, mapWidth: mapWidth)
+        XCTAssertEqual(mapLength / hex.s, 6.0, accuracy: 1e-9, "hex width on \(mapLength)×\(mapWidth)")
+        XCTAssertEqual(
+            mapWidth / hex.t,
+            RaidMath.hexFloorTileWorldH,
+            accuracy: 1e-9,
+            "hex tile height on \(mapLength)×\(mapWidth)"
+        )
+        XCTAssertEqual(
+            (mapWidth / hex.t) / 3.0.squareRoot(),
+            6.0,
+            accuracy: 1e-9,
+            "hex flat-to-flat from tile height on \(mapLength)×\(mapWidth)"
+        )
+
+        let northSouth = RaidMath.brickWallRepeat(wallLength: mapLength, wallHeight: wallHeight)
+        XCTAssertEqual(mapLength / northSouth.s, 4.0, accuracy: 1e-9, "N/S brick width")
+        XCTAssertEqual(wallHeight / northSouth.t, 3.0, accuracy: 1e-9, "N/S brick tile height")
+        XCTAssertEqual((wallHeight / northSouth.t) / 2.0, 1.5, accuracy: 1e-9, "N/S brick height")
+
+        let eastWest = RaidMath.brickWallRepeat(wallLength: mapWidth, wallHeight: wallHeight)
+        XCTAssertEqual(mapWidth / eastWest.s, 4.0, accuracy: 1e-9, "E/W brick width")
+        XCTAssertEqual(wallHeight / eastWest.t, 3.0, accuracy: 1e-9, "E/W brick tile height")
+        XCTAssertEqual((wallHeight / eastWest.t) / 2.0, 1.5, accuracy: 1e-9, "E/W brick height")
     }
 
     private func pitchedCameraPose(

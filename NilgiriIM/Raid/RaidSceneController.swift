@@ -20,6 +20,8 @@ final class RaidSceneController: NSObject {
     private var eastWall: SCNNode?
     private var southWall: SCNNode?
     private var northWall: SCNNode?
+    private lazy var hexFloorTexture = makeHexFloorTexture()
+    private lazy var brickWallTexture = makeBrickWallTexture()
 
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
@@ -162,8 +164,9 @@ final class RaidSceneController: NSObject {
 
         let floor = SCNNode(geometry: SCNPlane(width: CGFloat(length), height: CGFloat(width)))
         floor.name = "floor"
-        floor.geometry?.firstMaterial?.diffuse.contents = UIColor(red: 0.18, green: 0.22, blue: 0.16, alpha: 1)
-        floor.geometry?.firstMaterial?.isDoubleSided = true
+        // SCNPlane UVs: S follows plane width (`mapLength`), T follows plane height (`mapWidth`).
+        // After the −π/2 X rotation those axes stay world X and world Z, so hexes stay regular.
+        floor.geometry?.firstMaterial = makeFloorMaterial(mapLength: length, mapWidth: width)
         floor.eulerAngles.x = -.pi / 2
         floor.position = SCNVector3(Float(length / 2), 0, Float(width / 2))
         worldRoot.addChildNode(floor)
@@ -192,6 +195,7 @@ final class RaidSceneController: NSObject {
             width: CGFloat(length) + 2,
             height: wallHeight,
             length: thickness,
+            wallLength: length,
             x: Float(length / 2),
             z: -0.5
         )
@@ -200,6 +204,7 @@ final class RaidSceneController: NSObject {
             width: CGFloat(length) + 2,
             height: wallHeight,
             length: thickness,
+            wallLength: length,
             x: Float(length / 2),
             z: Float(width) + 0.5
         )
@@ -208,6 +213,7 @@ final class RaidSceneController: NSObject {
             width: thickness,
             height: wallHeight,
             length: CGFloat(width) + 2,
+            wallLength: width,
             x: -0.5,
             z: Float(width / 2)
         )
@@ -216,6 +222,7 @@ final class RaidSceneController: NSObject {
             width: thickness,
             height: wallHeight,
             length: CGFloat(width) + 2,
+            wallLength: width,
             x: Float(length) + 0.5,
             z: Float(width / 2)
         )
@@ -230,15 +237,254 @@ final class RaidSceneController: NSObject {
         worldRoot.addChildNode(walls)
     }
 
-    private func wall(name: String, width: CGFloat, height: CGFloat, length: CGFloat, x: Float, z: Float) -> SCNNode {
-        let node = SCNNode(geometry: SCNBox(width: width, height: height, length: length, chamferRadius: 0))
+    private func wall(
+        name: String,
+        width: CGFloat,
+        height: CGFloat,
+        length: CGFloat,
+        wallLength: Double,
+        x: Float,
+        z: Float
+    ) -> SCNNode {
+        let box = SCNBox(width: width, height: height, length: length, chamferRadius: 0)
+        // SCNBox materials: front (+Z), right (+X), back (−Z), left (−X), top, bottom.
+        // Vertical faces map S horizontally along the face and T up the wall height.
+        // North/South long faces are front/back (box width); East/West long faces are right/left (box length).
+        let brick = makeBrickMaterial(wallLength: wallLength, wallHeight: Double(height))
+        let solid = makeSolidWallMaterial()
+        if width >= length {
+            box.materials = [brick, solid, brick, solid, solid, solid]
+        } else {
+            box.materials = [solid, brick, solid, brick, solid, solid]
+        }
+        let node = SCNNode(geometry: box)
         node.name = name
-        node.geometry?.firstMaterial?.diffuse.contents = UIColor(red: 0.45, green: 0.30, blue: 0.18, alpha: 1)
-        node.geometry?.firstMaterial?.transparency = 1
-        node.geometry?.firstMaterial?.transparencyMode = .dualLayer
         node.opacity = 1
         node.position = SCNVector3(x, Float(height / 2), z)
         return node
+    }
+
+    private func makeFloorMaterial(mapLength: Double, mapWidth: Double) -> SCNMaterial {
+        let material = SCNMaterial()
+        let repeatScale = RaidMath.hexFloorRepeat(mapLength: mapLength, mapWidth: mapWidth)
+        material.diffuse.contents = hexFloorTexture
+        material.diffuse.wrapS = .repeat
+        material.diffuse.wrapT = .repeat
+        material.diffuse.mipFilter = .linear
+        material.diffuse.maxAnisotropy = 8
+        material.diffuse.contentsTransform = SCNMatrix4MakeScale(
+            Float(repeatScale.s),
+            Float(repeatScale.t),
+            1
+        )
+        material.isDoubleSided = true
+        return material
+    }
+
+    private func makeBrickMaterial(wallLength: Double, wallHeight: Double) -> SCNMaterial {
+        let material = makeSolidWallMaterial()
+        let repeatScale = RaidMath.brickWallRepeat(wallLength: wallLength, wallHeight: wallHeight)
+        material.diffuse.contents = brickWallTexture
+        material.diffuse.wrapS = .repeat
+        material.diffuse.wrapT = .repeat
+        material.diffuse.mipFilter = .linear
+        material.diffuse.maxAnisotropy = 8
+        material.diffuse.contentsTransform = SCNMatrix4MakeScale(
+            Float(repeatScale.s),
+            Float(repeatScale.t),
+            1
+        )
+        return material
+    }
+
+    private func makeSolidWallMaterial() -> SCNMaterial {
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor(red: 0.45, green: 0.30, blue: 0.18, alpha: 1)
+        material.transparency = 1
+        material.transparencyMode = .dualLayer
+        return material
+    }
+
+    /// Pointy-top hex tile: `6 ft` flat-to-flat, two staggered rows, wraps on all four edges.
+    private func makeHexFloorTexture() -> UIImage {
+        let tileW = RaidMath.hexFloorTileWorldW
+        let tileH = RaidMath.hexFloorTileWorldH
+        let pixelWidth = 256
+        let pixelHeight = max(1, Int((Double(pixelWidth) * tileH / tileW).rounded()))
+        let grout = UIColor(red: 0.10, green: 0.13, blue: 0.09, alpha: 1)
+        let fillA = UIColor(red: 0.62, green: 0.84, blue: 0.48, alpha: 1)
+        let fillB = UIColor(red: 0.72, green: 0.90, blue: 0.56, alpha: 1)
+        let groutWidth = 0.28
+        let radius = RaidMath.hexFloorCircumradius
+        let insetRadius = max(0.2, radius - groutWidth / 3.0.squareRoot())
+        let rowStep = 1.5 * radius
+
+        return renderTile(width: pixelWidth, height: pixelHeight, fill: grout) { context in
+            for row in -2...3 {
+                let odd = abs(row) % 2 == 1
+                let centerY = Double(row) * rowStep
+                let xShift = odd ? tileW / 2 : 0
+                for col in -2...3 {
+                    let centerX = Double(col) * tileW + xShift
+                    let fill = ((row + col) & 1) == 0 ? fillA : fillB
+                    fillHex(
+                        context: context,
+                        centerX: centerX,
+                        centerY: centerY,
+                        radius: insetRadius,
+                        tileW: tileW,
+                        tileH: tileH,
+                        imageWidth: pixelWidth,
+                        imageHeight: pixelHeight,
+                        color: fill
+                    )
+                }
+            }
+        }
+    }
+
+    /// Running-bond brick tile: one `4 ft` brick per course, second course shifted `2 ft`.
+    private func makeBrickWallTexture() -> UIImage {
+        let tileW = RaidMath.brickTileWorldW
+        let tileH = RaidMath.brickTileWorldH
+        let pixelWidth = 256
+        let pixelHeight = 192
+        let mortar = UIColor(red: 0.28, green: 0.18, blue: 0.10, alpha: 1)
+        let brickA = UIColor(red: 0.62, green: 0.44, blue: 0.28, alpha: 1)
+        let brickB = UIColor(red: 0.68, green: 0.48, blue: 0.31, alpha: 1)
+        let mortarWidth = 0.10
+        let brickW = RaidMath.brickWidth
+        let brickH = RaidMath.brickHeight
+
+        return renderTile(width: pixelWidth, height: pixelHeight, fill: mortar) { context in
+            for course in -1...2 {
+                let shift = abs(course) % 2 == 1 ? brickW / 2 : 0
+                let y0 = Double(course) * brickH
+                for col in -1...2 {
+                    let x0 = Double(col) * brickW + shift
+                    let fill = ((course + col) & 1) == 0 ? brickA : brickB
+                    fillWorldRect(
+                        context: context,
+                        x: x0 + mortarWidth / 2,
+                        y: y0 + mortarWidth / 2,
+                        width: brickW - mortarWidth,
+                        height: brickH - mortarWidth,
+                        tileW: tileW,
+                        tileH: tileH,
+                        imageWidth: pixelWidth,
+                        imageHeight: pixelHeight,
+                        color: fill
+                    )
+                }
+            }
+        }
+    }
+
+    private func renderTile(
+        width: Int,
+        height: Int,
+        fill: UIColor,
+        draw: (CGContext) -> Void
+    ) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: width, height: height)
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.image { rendererContext in
+            let context = rendererContext.cgContext
+            fill.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            draw(context)
+        }
+    }
+
+    private func fillHex(
+        context: CGContext,
+        centerX: Double,
+        centerY: Double,
+        radius: Double,
+        tileW: Double,
+        tileH: Double,
+        imageWidth: Int,
+        imageHeight: Int,
+        color: UIColor
+    ) {
+        let path = CGMutablePath()
+        for index in 0..<6 {
+            let angle = Double.pi / 2 - Double(index) * Double.pi / 3
+            let point = imagePoint(
+                worldX: centerX + radius * cos(angle),
+                worldY: centerY + radius * sin(angle),
+                tileW: tileW,
+                tileH: tileH,
+                imageWidth: imageWidth,
+                imageHeight: imageHeight
+            )
+            if index == 0 {
+                path.move(to: point)
+            } else {
+                path.addLine(to: point)
+            }
+        }
+        path.closeSubpath()
+        context.setFillColor(color.cgColor)
+        context.addPath(path)
+        context.fillPath()
+    }
+
+    private func fillWorldRect(
+        context: CGContext,
+        x: Double,
+        y: Double,
+        width: Double,
+        height: Double,
+        tileW: Double,
+        tileH: Double,
+        imageWidth: Int,
+        imageHeight: Int,
+        color: UIColor
+    ) {
+        let origin = imagePoint(
+            worldX: x,
+            worldY: y + height,
+            tileW: tileW,
+            tileH: tileH,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight
+        )
+        let opposite = imagePoint(
+            worldX: x + width,
+            worldY: y,
+            tileW: tileW,
+            tileH: tileH,
+            imageWidth: imageWidth,
+            imageHeight: imageHeight
+        )
+        context.setFillColor(color.cgColor)
+        context.fill(
+            CGRect(
+                x: origin.x,
+                y: origin.y,
+                width: opposite.x - origin.x,
+                height: opposite.y - origin.y
+            )
+        )
+    }
+
+    /// World Y grows up; UIKit image Y grows down. SceneKit maps image top-left to UV (0, 0).
+    private func imagePoint(
+        worldX: Double,
+        worldY: Double,
+        tileW: Double,
+        tileH: Double,
+        imageWidth: Int,
+        imageHeight: Int
+    ) -> CGPoint {
+        CGPoint(
+            x: worldX / tileW * Double(imageWidth),
+            y: (1 - worldY / tileH) * Double(imageHeight)
+        )
     }
 
     private func line(from: SCNVector3, to: SCNVector3, color: UIColor) -> SCNNode {
