@@ -182,8 +182,8 @@ final class RaidSceneController: NSObject {
 
     private func wall(width: CGFloat, height: CGFloat, length: CGFloat, x: Float, z: Float) -> SCNNode {
         let node = SCNNode(geometry: SCNBox(width: width, height: height, length: length, chamferRadius: 0))
-        node.geometry?.firstMaterial?.diffuse.contents = UIColor(white: 0.25, alpha: 0.55)
-        node.geometry?.firstMaterial?.transparency = 0.45
+        node.geometry?.firstMaterial?.diffuse.contents = UIColor(red: 0.45, green: 0.30, blue: 0.18, alpha: 1)
+        node.geometry?.firstMaterial?.transparency = 1
         node.position = SCNVector3(x, Float(height / 2), z)
         return node
     }
