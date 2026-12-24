@@ -132,7 +132,8 @@ final class RaidWebSocketClient: NSObject, URLSessionWebSocketDelegate {
     }
 
     private func startPing() {
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
             self.pingTimer?.invalidate()
             self.pingTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
                 self?.sendPing()

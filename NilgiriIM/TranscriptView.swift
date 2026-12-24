@@ -3436,7 +3436,7 @@ struct TranscriptView: View {
     @State private var settingsOpenRequest = false
     /// The left card has settled open. The command keyboard stays down until it closes.
     @State private var keyboardSettingsOpen = false
-    @StateObject private var menu = ActionMenuStore()
+    @EnvironmentObject private var menu: ActionMenuStore
     /// Bumped by the accessibility action. Each change opens the right card.
     @State private var actionSlotsOpenRequest = false
     /// The right card has settled open. The command keyboard stays down until it closes.
@@ -5084,7 +5084,7 @@ private struct ActionPanel: View {
 /// in place. Spacing shrinks before the plate does, so six fit in the log
 /// in either orientation. The log ends where the input bar begins, so the
 /// plates stay above the direction buttons.
-private struct HotButtonStack: View {
+struct HotButtonStack: View {
     @ObservedObject private var matrixMode = MatrixMode.shared
     var buttons: [HotButton]
     /// Hilited word, spoken with the action. The tap reads `hilitedWord` itself.

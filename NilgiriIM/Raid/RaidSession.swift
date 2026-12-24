@@ -20,13 +20,14 @@ final class RaidSession: ObservableObject {
     @Published var logLines: [String] = []
     @Published var mode: RaidPlayMode = .sandbox
     @Published var cameraMode: RaidCameraMode = .thirdPerson
+    /// Independent look yaw. Starts at `0` (down the room toward `+x`).
+    @Published var cameraYaw: Double = 0
     @Published var status: String = "Sandbox"
     @Published var liveHost: String = "127.0.0.1"
     @Published var liveToken: String = ""
     @Published var showKeyboard = false
     @Published var commandText = ""
     @Published var ended = false
-    @Published var hotPage = 0
 
     let playerName: String
     private var sandbox: RaidSandboxEngine?
@@ -35,6 +36,8 @@ final class RaidSession: ObservableObject {
     private var lastTick: CFTimeInterval = 0
     private var moveX = 0.0
     private var moveZ = 0.0
+    private var padX = 0.0
+    private var padY = 0.0
     private var lastSentMove = (dx: 0.0, dz: 0.0)
     var onDismiss: (() -> Void)?
 
@@ -64,6 +67,10 @@ final class RaidSession: ObservableObject {
         sandbox = engine
         world = engine.world
         logLines = Array(engine.log.suffix(3))
+        cameraYaw = 0
+        padX = 0
+        padY = 0
+        setMove(dx: 0, dz: 0)
         startLoop()
     }
 
@@ -100,6 +107,10 @@ final class RaidSession: ObservableObject {
             }
         }
         socket = client
+        cameraYaw = 0
+        padX = 0
+        padY = 0
+        setMove(dx: 0, dz: 0)
         client.connect(url: url, token: token)
         startLoop()
     }
@@ -116,6 +127,18 @@ final class RaidSession: ObservableObject {
         sandbox = nil
     }
 
+    /// D-pad axes: `padX > 0` is Right, `padY > 0` is Up. Converted with the current camera yaw.
+    func setPadMove(padX: Double, padY: Double) {
+        self.padX = padX
+        self.padY = padY
+        applyCameraRelativeMove()
+    }
+
+    func adjustCameraYaw(by delta: Double) {
+        cameraYaw = RaidMath.wrapAngle(cameraYaw + delta)
+        applyCameraRelativeMove()
+    }
+
     func setMove(dx: Double, dz: Double) {
         let normalized = RaidMath.normalizeMove(dx: dx, dz: dz)
         moveX = normalized.dx
@@ -124,6 +147,11 @@ final class RaidSession: ObservableObject {
         if mode == .live {
             sendLiveMoveIfNeeded()
         }
+    }
+
+    private func applyCameraRelativeMove() {
+        let worldMove = RaidMath.cameraRelativeMove(padX: padX, padY: padY, cameraYaw: cameraYaw)
+        setMove(dx: worldMove.dx, dz: worldMove.dz)
     }
 
     func tapEntity(_ id: String) {
@@ -166,9 +194,9 @@ final class RaidSession: ObservableObject {
         case "kick":
             socket?.sendAction(kind: "cast", targetId: world.targetedId, spell: "kick", aoe: false)
         case "heal":
-            socket?.sendAction(kind: "cast", targetId: world.selfId, spell: "heal", aoe: false)
+            socket?.sendAction(kind: "cast", targetId: liveSupportTargetId(), spell: "heal", aoe: false)
         case "bless":
-            socket?.sendAction(kind: "cast", targetId: world.selfId, spell: "bless", aoe: false)
+            socket?.sendAction(kind: "cast", targetId: liveSupportTargetId(), spell: "bless", aoe: false)
         case "fireball":
             socket?.sendAction(kind: "cast", targetId: world.targetedId, spell: "fireball", aoe: true)
             if let player = world.selfPlayer {
@@ -192,6 +220,12 @@ final class RaidSession: ObservableObject {
     func submitCommand() {
         let text = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
         commandText = ""
+        command(text)
+    }
+
+    /// Hot buttons, the action menu, and the typed line all land here.
+    func command(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.isEmpty == false else { return }
         if mode == .sandbox {
             sandbox?.command(text)
@@ -320,6 +354,15 @@ final class RaidSession: ObservableObject {
         } else if hypot(moveX, moveZ) > 0.05 {
             socket?.sendMove(dx: moveX, dz: moveZ, facing: facing)
         }
+    }
+
+    private func liveSupportTargetId() -> String {
+        if let id = world.targetedId,
+           let entity = world.entity(id: id),
+           entity.kind == .player {
+            return id
+        }
+        return world.selfId
     }
 
     private func sendLiveContextUse() {
