@@ -52,6 +52,19 @@ struct RaidView: View {
         return entity.label
     }
 
+    /// Active camera look heading. North is the fixed START→boss spawn heading.
+    private var compassNeedleRadians: Double {
+        let playerFacing = raid.world.selfPlayer?.facing ?? 0
+        let lookYaw = RaidMath.lockedCameraLookYaw(
+            playerFacing: playerFacing,
+            orbitYaw: raid.orbitYaw
+        )
+        return RaidMath.compassNeedleAngle(
+            northHeading: raid.world.roomNorthHeading,
+            cameraLookYaw: lookYaw
+        )
+    }
+
     var body: some View {
         GeometryReader { geo in
             ZStack {
@@ -114,6 +127,12 @@ struct RaidView: View {
                     },
                     flushTrailingEdge: true
                 )
+            }
+            .overlay(alignment: .topLeading) {
+                RaidCompass(needleRadians: compassNeedleRadians)
+                    .padding(.top, 52)
+                    .padding(.leading, 16)
+                    .allowsHitTesting(false)
             }
             .overlay(alignment: .topTrailing) {
                 RaidStrafeButtons { strafe in
@@ -456,6 +475,53 @@ final class RaidImmediateHoldView: UIView {
         guard tracking, remaining == false else { return }
         tracking = false
         onPressChanged?(false)
+    }
+}
+
+/// Compact HUD compass. North is the boss end of the room; the needle tracks camera look.
+private struct RaidCompass: View {
+    var needleRadians: Double
+    private let size: CGFloat = 50
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.black.opacity(0.48))
+            Circle()
+                .stroke(Color.white.opacity(0.38), lineWidth: 1)
+
+            ZStack {
+                Capsule()
+                    .fill(Color.white.opacity(0.55))
+                    .frame(width: 3.5, height: 13)
+                    .offset(y: 9)
+                RaidCompassNeedle()
+                    .fill(Color.red)
+                    .frame(width: 11, height: 16)
+                    .offset(y: -8)
+                Text("N")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .offset(y: -18)
+            }
+            .rotationEffect(.radians(needleRadians))
+        }
+        .frame(width: size, height: size)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Compass")
+        .accessibilityHint("North points toward the boss end of the room.")
+    }
+}
+
+/// Upward-pointing triangle used as the red North needle.
+private struct RaidCompassNeedle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 

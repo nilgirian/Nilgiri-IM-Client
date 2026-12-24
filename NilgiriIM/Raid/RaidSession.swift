@@ -205,7 +205,7 @@ final class RaidSession: ObservableObject {
         }
     }
 
-    /// Active-mode zoom. 3rd-person `1.0` is a 107.8 ft radius (~100 ft high).
+    /// Active-mode zoom. 3rd-person `1.0` is a ~137.18 ft radius (100 ft high at 45°).
     /// 1st-person `1.0` is a 75° horizontal FOV.
     var zoom: Double {
         get { activeCamera.zoom }
@@ -213,7 +213,7 @@ final class RaidSession: ObservableObject {
     }
 
     /// Snap only the active camera back to its own default and leave orbit mode.
-    /// 3rd-person restores 100 ft behind the player. 1st-person looks straight ahead.
+    /// 3rd-person restores 45° / 100 ft behind the player. 1st-person looks straight ahead.
     func resetCamera() {
         if cameraMode == .firstPerson {
             firstPersonCamera = .firstPersonDefault
@@ -418,6 +418,7 @@ final class RaidSession: ObservableObject {
     private func handle(_ inbound: RaidInbound) {
         switch inbound {
         case .raidInit(let message):
+            let entities = message.entities.map { $0.asEntity() }
             world = RaidWorld(
                 raidId: message.raidId,
                 roomId: message.roomId,
@@ -431,9 +432,14 @@ final class RaidSession: ObservableObject {
                 ),
                 startX: message.start.x,
                 startZ: message.start.z,
+                roomNorthHeading: RaidWorld.northHeading(
+                    startX: message.start.x,
+                    startZ: message.start.z,
+                    entities: entities
+                ),
                 tickHz: message.tickHz,
                 tick: 0,
-                entities: message.entities.map { $0.asEntity() },
+                entities: entities,
                 targetedId: nil,
                 aoeVisual: nil,
                 attackFlashUntil: [:]
