@@ -67,8 +67,13 @@ struct RaidView: View {
                 .padding(.vertical, 8)
 
                 HStack(alignment: .bottom, spacing: 0) {
-                    RaidDPad { padX, padY in
-                        raid.setPadMove(padX: padX, padY: padY)
+                    HStack(alignment: .bottom, spacing: 10) {
+                        RaidDPad(cameraOrbitActive: raid.cameraOrbitActive) { padX, padY in
+                            raid.setPadMove(padX: padX, padY: padY)
+                        }
+                        RaidCameraOrbitButton(active: raid.cameraOrbitActive) {
+                            raid.toggleCameraOrbit()
+                        }
                     }
                     .padding(.leading, 16)
                     .padding(.bottom, 78)
@@ -295,8 +300,34 @@ private struct RaidChromeButtonStyle: ButtonStyle {
     }
 }
 
-/// Lower-left analog pad. Reports a continuous `dx, dz` vector while held.
+/// Compact camera-orbit toggle. Highlighted means the D-pad moves the camera.
+private struct RaidCameraOrbitButton: View {
+    var active: Bool
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(active ? Color.black : Color.white)
+                .frame(width: 40, height: 40)
+                .background(active ? Color.yellow : Color.white.opacity(0.16))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10)
+                        .stroke(active ? Color.yellow : Color.white.opacity(0.35), lineWidth: active ? 2 : 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(active ? "Lock camera" : "Move camera")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityHint("When highlighted, the D-pad orbits the camera around the player.")
+    }
+}
+
+/// Lower-left analog pad. Reports a continuous pad vector while held.
 private struct RaidDPad: View {
+    var cameraOrbitActive: Bool
     var onChange: (Double, Double) -> Void
     @State private var knob = CGSize.zero
     private let size: CGFloat = 118
@@ -328,7 +359,7 @@ private struct RaidDPad: View {
                     }
                     knob = CGSize(width: dx, height: dy)
                     // padX > 0 is Right on the pad; padY > 0 is Up. Session maps
-                    // those axes through the current camera yaw.
+                    // those axes to player steering or camera orbit.
                     onChange(Double(dx / radius), Double(-dy / radius))
                 }
                 .onEnded { _ in
@@ -336,7 +367,7 @@ private struct RaidDPad: View {
                     onChange(0, 0)
                 }
         )
-        .accessibilityLabel("Move")
+        .accessibilityLabel(cameraOrbitActive ? "Camera" : "Move")
     }
 }
 
