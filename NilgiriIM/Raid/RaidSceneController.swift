@@ -24,7 +24,7 @@ final class RaidSceneController: NSObject {
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
     var orbitYaw: Float = 0
-    /// 3rd-person elevation in radians. Default `1.12` sits ~30 ft above the floor.
+    /// 3rd-person elevation in radians. Default `1.12` sits ~200 ft above the floor.
     var orbitPitch: Float = Float(RaidMath.defaultOrbitPitch)
     var zoom: Float = Float(RaidMath.defaultZoom)
 
@@ -124,8 +124,9 @@ final class RaidSceneController: NSObject {
         scene.rootNode.addChildNode(sun)
 
         scene.background.contents = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
-        scene.fogStartDistance = 180
-        scene.fogEndDistance = 520
+        // Keep the 1000×500 room readable from the ~200–450 ft tactical camera.
+        scene.fogStartDistance = 900
+        scene.fogEndDistance = 1900
         scene.fogColor = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
     }
 

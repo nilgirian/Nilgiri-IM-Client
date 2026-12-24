@@ -1643,6 +1643,8 @@ struct ActionSlotsDrawer: View {
     var onOpenChange: (Bool) -> Void
     /// Sends an already joined command. The caller owns the session.
     var onSend: (String) -> Void
+    /// Raid hugs the trailing safe-area edge. The play screen keeps the wider swipe strip.
+    var flushTrailingEdge: Bool = false
 
     private enum Metrics {
         static let rowStride: CGFloat = 48
@@ -1705,7 +1707,7 @@ struct ActionSlotsDrawer: View {
         GeometryReader { geo in
             let width = min(300, geo.size.width * 0.84)
             let insets = Self.windowInsets
-            let edge = max(24, insets.right + 20)
+            let edge = flushTrailingEdge ? max(10, insets.right) : max(24, insets.right + 20)
             let progress = width > 0 ? min(1, max(0, travel / width)) : 0
             let drawerGlobal = geo.frame(in: .global)
             let stripTop = max(0, logFrame.minY - drawerGlobal.minY)

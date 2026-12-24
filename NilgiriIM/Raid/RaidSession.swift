@@ -23,7 +23,7 @@ final class RaidSession: ObservableObject {
     /// Offset from `player.facing`. `0` locks the camera directly behind the player.
     @Published var orbitYaw: Double = RaidMath.defaultOrbitYaw
     @Published var orbitPitch: Double = RaidMath.defaultOrbitPitch
-    /// Hemisphere zoom. `1.0` is a 30 ft radius; pinch ranges roughly 10–65 ft.
+    /// Hemisphere zoom. `1.0` is a 220 ft radius; pinch ranges roughly 20–450 ft.
     @Published var zoom: Double = RaidMath.defaultZoom
     /// When true, the D-pad orbits the camera instead of moving the player.
     @Published var cameraOrbitActive = false
@@ -43,6 +43,8 @@ final class RaidSession: ObservableObject {
     private var moveZ = 0.0
     private var padX = 0.0
     private var padY = 0.0
+    /// Lateral strafe: `+1` Right, `-1` Left. Facing stays put.
+    private var strafe = 0.0
     private var steerFacing = 0.0
     private var lastSentMove = (dx: 0.0, dz: 0.0)
     private var lastSentFacing: Double?
@@ -77,6 +79,7 @@ final class RaidSession: ObservableObject {
         resetCameraLock()
         padX = 0
         padY = 0
+        strafe = 0
         steerFacing = world.selfPlayer?.facing ?? 0
         setMove(dx: 0, dz: 0)
         startLoop()
@@ -118,6 +121,7 @@ final class RaidSession: ObservableObject {
         resetCameraLock()
         padX = 0
         padY = 0
+        strafe = 0
         steerFacing = world.selfPlayer?.facing ?? 0
         lastSentFacing = nil
         setMove(dx: 0, dz: 0)
@@ -142,9 +146,19 @@ final class RaidSession: ObservableObject {
     func setPadMove(padX: Double, padY: Double) {
         self.padX = padX
         self.padY = padY
-        if cameraOrbitActive || (abs(padX) < 1e-9 && abs(padY) < 1e-9) {
+        if cameraOrbitActive || controlsIdle {
             applyControls(dt: 0)
         }
+    }
+
+    /// Press-and-hold strafe. `strafe > 0` is Right. Does not change facing.
+    func setStrafe(_ strafe: Double) {
+        self.strafe = RaidMath.clamp(strafe, min: -1, max: 1)
+        applyControls(dt: 0)
+    }
+
+    private var controlsIdle: Bool {
+        abs(padX) < 1e-9 && abs(padY) < 1e-9 && abs(strafe) < 1e-9
     }
 
     func toggleCameraOrbit() {
@@ -152,10 +166,12 @@ final class RaidSession: ObservableObject {
         if cameraOrbitActive {
             setMove(dx: 0, dz: 0)
             sandbox?.setFacing(steerFacing)
+        } else {
+            applyControls(dt: 0)
         }
     }
 
-    /// Snap the 3rd-person camera back behind the player at the default ~30 ft hemisphere.
+    /// Snap the 3rd-person camera back behind the player at the default ~200 ft hemisphere.
     func resetCamera() {
         orbitYaw = RaidMath.defaultOrbitYaw
         orbitPitch = RaidMath.defaultOrbitPitch
@@ -212,11 +228,17 @@ final class RaidSession: ObservableObject {
             return
         }
 
-        if let player = world.selfPlayer, player.movementLocked == false, dt > 0 {
-            let steered = RaidMath.applyTankSteer(
+        if let player = world.selfPlayer, player.movementLocked {
+            setMove(dx: 0, dz: 0)
+            return
+        }
+
+        if dt > 0 {
+            let steered = RaidMath.applyTankSteerAndStrafe(
                 facing: steerFacing,
                 padX: padX,
                 padY: padY,
+                strafe: strafe,
                 dt: dt
             )
             steerFacing = steered.facing
@@ -228,8 +250,14 @@ final class RaidSession: ObservableObject {
             return
         }
 
-        let move = RaidMath.facingRelativeMove(padY: padY, facing: steerFacing)
-        setMove(dx: move.dx, dz: move.dz)
+        let steered = RaidMath.applyTankSteerAndStrafe(
+            facing: steerFacing,
+            padX: 0,
+            padY: padY,
+            strafe: strafe,
+            dt: 0
+        )
+        setMove(dx: steered.dx, dz: steered.dz)
     }
 
     func tapEntity(_ id: String) {
