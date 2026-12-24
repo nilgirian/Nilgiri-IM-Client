@@ -31,8 +31,6 @@ enum RaidMath {
     static let bossDefaultHeight = 10.0
     static let coinHeight = 1.0
     static let fountainHeight = 3.0
-    static let corpseHeight = 1.0
-    static let corpseHalfExtent = 1.0
     /// ±60° (120° total) forward wedge used for attacks, targeted skills, and object use.
     static let facingHalfAngle = Double.pi / 3
     /// Front quarter-slice (`[-π/4, +π/4]`) painted yellow on cylinders and cones.
@@ -273,6 +271,109 @@ enum RaidMath {
             return best
         }
         return clampSpawn(x: px, z: pz, radius: radius, length: length, width: width)
+    }
+
+    /// Push a circle out of another circle so the surfaces no longer overlap, then re-clamp to the map.
+    static func resolveCircleCircle(
+        px: Double,
+        pz: Double,
+        radius: Double,
+        otherX: Double,
+        otherZ: Double,
+        otherRadius: Double,
+        length: Double,
+        width: Double
+    ) -> (x: Double, z: Double) {
+        let minDist = Swift.max(radius, 0) + Swift.max(otherRadius, 0)
+        let dx = px - otherX
+        let dz = pz - otherZ
+        let dist = hypot(dx, dz)
+        if dist >= minDist {
+            return clampSpawn(x: px, z: pz, radius: radius, length: length, width: width)
+        }
+
+        if dist > 1e-9 {
+            let push = (minDist - dist) / dist
+            let pushed = clampSpawn(
+                x: px + dx * push,
+                z: pz + dz * push,
+                radius: radius,
+                length: length,
+                width: width
+            )
+            let pushedDist = distance(x1: pushed.x, z1: pushed.z, x2: otherX, z2: otherZ)
+            if pushedDist + 1e-9 >= minDist {
+                return pushed
+            }
+        }
+
+        // Centres coincide, or map clamping put the mover back into the other circle.
+        // Exit along an axis whose in-map result clears the obstacle.
+        let exits = [
+            (x: otherX + minDist, z: pz),
+            (x: otherX - minDist, z: pz),
+            (x: px, z: otherZ + minDist),
+            (x: px, z: otherZ - minDist)
+        ]
+        var best: (x: Double, z: Double)?
+        var bestDistance = Double.infinity
+        for exit in exits {
+            let clamped = clampSpawn(
+                x: exit.x, z: exit.z, radius: radius, length: length, width: width
+            )
+            let cleared = distance(x1: clamped.x, z1: clamped.z, x2: otherX, z2: otherZ)
+            if cleared + 1e-9 < minDist {
+                continue
+            }
+            let moved = distance(x1: px, z1: pz, x2: clamped.x, z2: clamped.z)
+            if moved < bestDistance {
+                bestDistance = moved
+                best = clamped
+            }
+        }
+        if let best {
+            return best
+        }
+        return clampSpawn(x: px, z: pz, radius: radius, length: length, width: width)
+    }
+
+    /// Apply a displacement, then resolve solid boxes, solid circles, and map bounds.
+    /// Several passes let a mover slide around a character or object instead of clipping through.
+    static func resolveMovement(
+        x: Double,
+        z: Double,
+        dx: Double,
+        dz: Double,
+        radius: Double,
+        boxes: [(x: Double, z: Double, halfExtent: Double)],
+        circles: [(x: Double, z: Double, radius: Double)],
+        length: Double,
+        width: Double,
+        passes: Int = 3
+    ) -> (x: Double, z: Double) {
+        var next = moveWithBounds(
+            x: x, z: z, dx: dx, dz: dz,
+            radius: radius, length: length, width: width
+        )
+        let iterations = Swift.max(passes, 1)
+        for _ in 0..<iterations {
+            for box in boxes {
+                next = resolveCircleBox(
+                    px: next.x, pz: next.z, radius: radius,
+                    boxX: box.x, boxZ: box.z, halfExtent: box.halfExtent,
+                    length: length, width: width
+                )
+            }
+            for circle in circles {
+                next = resolveCircleCircle(
+                    px: next.x, pz: next.z, radius: radius,
+                    otherX: circle.x, otherZ: circle.z, otherRadius: circle.radius,
+                    length: length, width: width
+                )
+            }
+            next = clampSpawn(x: next.x, z: next.z, radius: radius, length: length, width: width)
+        }
+        return next
     }
 
     /// Keep a mover inside the map after applying a displacement.
