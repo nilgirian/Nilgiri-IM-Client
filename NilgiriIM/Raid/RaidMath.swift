@@ -75,9 +75,32 @@ enum RaidMath {
     static let firstPersonHorizontalFOVMin = 45.0
     static let firstPersonHorizontalFOVMax = 90.0
     static let defaultThirdPersonHorizontalFOV = 75.0
+    /// Pointy-top hex flat-to-flat width, feet. Circumradius `r = width / √3`.
+    static let hexFloorWidth = 6.0
+    static let hexFloorCircumradius = hexFloorWidth / 3.0.squareRoot()
+    /// Seamless hex tile: one hex wide, two staggered rows tall (`3 * r = √3 * width`).
+    static let hexFloorTileWorldW = hexFloorWidth
+    static let hexFloorTileWorldH = 3.0 * hexFloorCircumradius
+    /// Running-bond brick, feet. Two staggered courses make one seamless wall tile.
+    static let brickWidth = 4.0
+    static let brickHeight = 1.5
+    static let brickTileWorldW = brickWidth
+    static let brickTileWorldH = brickHeight * 2
 
     static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
         Swift.min(Swift.max(value, lo), hi)
+    }
+
+    /// `SCNPlane` floor UVs: `S` follows plane width (`mapLength`), `T` follows plane height (`mapWidth`).
+    /// Repeat counts that keep each hex `hexFloorWidth` across and the tile `√3 * width` tall.
+    static func hexFloorRepeat(mapLength: Double, mapWidth: Double) -> (s: Double, t: Double) {
+        (mapLength / hexFloorTileWorldW, mapWidth / hexFloorTileWorldH)
+    }
+
+    /// Vertical `SCNBox` faces map `S` along the face width and `T` along height.
+    /// Repeat counts that keep each brick `brickWidth` × `brickHeight`.
+    static func brickWallRepeat(wallLength: Double, wallHeight: Double) -> (s: Double, t: Double) {
+        (wallLength / brickTileWorldW, wallHeight / brickTileWorldH)
     }
 
     /// Keep a circular (or box half-extent) spawn fully inside the map.
