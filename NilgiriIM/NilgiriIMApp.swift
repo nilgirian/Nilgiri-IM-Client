@@ -21,6 +21,7 @@ struct NilgiriIMApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var session = IMSession()
     @StateObject private var raidLaunch = RaidLaunchStore()
+    @StateObject private var actionMenu = ActionMenuStore()
     /// Launch cover only. Session restore starts in the same appearance and is not gated on this.
     @State private var showLaunchSplash = true
 
@@ -29,6 +30,7 @@ struct NilgiriIMApp: App {
             RootView()
                 .environmentObject(session)
                 .environmentObject(raidLaunch)
+                .environmentObject(actionMenu)
                 .environment(\.launchSplashVisible, showLaunchSplash)
                 .accessibilityHidden(showLaunchSplash)
                 .onAppear {
@@ -200,6 +202,7 @@ private struct LaunchSplash: View {
 struct RootView: View {
     @EnvironmentObject private var session: IMSession
     @EnvironmentObject private var raidLaunch: RaidLaunchStore
+    @EnvironmentObject private var actionMenu: ActionMenuStore
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -215,6 +218,7 @@ struct RootView: View {
         .fullScreenCover(isPresented: $raidLaunch.presented) {
             RaidView(playerName: session.character ?? session.name)
                 .environmentObject(raidLaunch)
+                .environmentObject(actionMenu)
         }
         .onAppear {
             syncOrientationLock()

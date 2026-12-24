@@ -166,4 +166,23 @@ final class RaidMathTests: XCTestCase {
             )
         )
     }
+
+    func testHotButtonCommandAppendsTarget() {
+        XCTAssertEqual(ActionShortcut.command(text: "hit", target: nil), "hit")
+        XCTAssertEqual(ActionShortcut.command(text: "hit", target: "fido"), "hit fido")
+        XCTAssertEqual(ActionShortcut.command(text: "  look  ", target: " spider "), "look spider")
+        XCTAssertNil(ActionShortcut.command(text: "   ", target: "fido"))
+    }
+
+    func testSandboxHealUpdatesManaAndArbitraryCommandsEnterTheRaid() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        XCTAssertEqual(engine.world.selfPlayer?.mana, 50)
+        engine.command("heal")
+        XCTAssertEqual(engine.world.selfPlayer?.mana, 40)
+        XCTAssertEqual(engine.world.selfPlayer?.hp, 100)
+        engine.command("quaff blue")
+        XCTAssertEqual(engine.log.last, "quaff blue")
+        engine.command("recite recall")
+        XCTAssertEqual(engine.log.last, "recite recall")
+    }
 }

@@ -459,12 +459,17 @@ final class RaidSandboxEngine {
     }
 
     private func runCommand(_ text: String, player: RaidEntity) {
-        let lower = text.lowercased()
-        if lower == "leave" {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        let parts = lower.split(whereSeparator: \.isWhitespace).map(String.init)
+        let verb = parts.first ?? ""
+        let rest = parts.dropFirst().joined(separator: " ")
+
+        if verb == "leave" {
             leave(player: player)
             return
         }
-        if lower.hasPrefix("drink") {
+        if verb == "drink" {
             if let fountain = world.entities.first(where: { $0.label == "fountain" }) {
                 var mutable = player
                 use(player: &mutable, targetId: fountain.id, verb: "drink")
@@ -474,7 +479,7 @@ final class RaidSandboxEngine {
             }
             return
         }
-        if lower.contains("corpse") || lower.hasPrefix("get ") || lower.hasPrefix("loot") {
+        if verb == "loot" || verb == "get" || lower.contains("corpse") {
             if lower.contains("coin"), let coin = world.entities.first(where: { $0.label == "coin" }) {
                 pickup(player: player, targetId: coin.id)
                 return
@@ -486,28 +491,109 @@ final class RaidSandboxEngine {
             }
             return
         }
-        if lower.hasPrefix("kill ") || lower.hasPrefix("attack ") {
-            let name = String(lower.split(separator: " ").dropFirst().joined(separator: " "))
-            if let mob = world.entities.first(where: { $0.kind == .mob && $0.label == name }) {
-                world.targetedId = mob.id
+        if verb == "hit" || verb == "kill" || verb == "attack" {
+            attackNamedOrTargeted(rest, player: player)
+            return
+        }
+        if verb == "kick" {
+            if rest.isEmpty == false {
+                attackNamedOrTargeted(rest, player: player, kick: true)
+            } else {
                 var mutable = player
-                melee(player: &mutable, targetId: mob.id, damage: 12, stun: false, label: "hit")
+                cast(player: &mutable, targetId: world.targetedId, spell: "kick", aoe: false)
                 world.replace(mutable)
+            }
+            return
+        }
+        if verb == "heal" || verb == "bless" || verb == "fireball" {
+            var mutable = player
+            cast(
+                player: &mutable,
+                targetId: verb == "fireball" ? world.targetedId : supportTargetId(),
+                spell: verb,
+                aoe: verb == "fireball"
+            )
+            world.replace(mutable)
+            return
+        }
+        if verb == "cast" {
+            var mutable = player
+            let aoe = rest.contains("fireball")
+            let name = rest.replacingOccurrences(of: "'", with: "").split(separator: " ").first.map(String.init) ?? rest
+            let targetId = (name == "heal" || name == "bless") ? supportTargetId() : world.targetedId
+            cast(player: &mutable, targetId: targetId, spell: name, aoe: aoe)
+            world.replace(mutable)
+            return
+        }
+        if verb == "look" {
+            lookAround(player: player, rest: rest)
+            return
+        }
+        if verb == "inventory" {
+            append("You are empty handed.")
+            return
+        }
+        // smile, flee, eat, quaff, recite, and any other typed line still enter the raid.
+        append(trimmed)
+    }
+
+    private func attackNamedOrTargeted(_ name: String, player: RaidEntity, kick: Bool = false) {
+        let mob: RaidEntity?
+        if name.isEmpty {
+            if let id = world.targetedId {
+                mob = world.entity(id: id)
+            } else {
+                mob = nil
+            }
+        } else {
+            mob = world.entities.first {
+                $0.kind == .mob && $0.isDead == false && $0.label.lowercased() == name
+            }
+        }
+        guard let mob, mob.kind == .mob else {
+            if name.isEmpty {
+                append("You have no mob targeted.")
             } else {
                 append("You do not see \(name).")
             }
             return
         }
-        if lower.hasPrefix("cast ") {
-            let spell = String(lower.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            var mutable = player
-            let aoe = spell.contains("fireball")
-            let name = spell.replacingOccurrences(of: "'", with: "").split(separator: " ").first.map(String.init) ?? spell
-            cast(player: &mutable, targetId: world.targetedId, spell: name, aoe: aoe)
-            world.replace(mutable)
+        world.targetedId = mob.id
+        var mutable = player
+        if kick {
+            cast(player: &mutable, targetId: mob.id, spell: "kick", aoe: false)
+        } else {
+            melee(player: &mutable, targetId: mob.id, damage: 12, stun: false, label: "hit")
+        }
+        world.replace(mutable)
+    }
+
+    private func lookAround(player: RaidEntity, rest: String) {
+        if rest.isEmpty == false {
+            if let entity = world.entities.first(where: { $0.label.lowercased() == rest }) {
+                append("You look at \(entity.label).")
+                return
+            }
+            append("You do not see \(rest).")
             return
         }
-        append("Unknown command.")
+        if let id = world.targetedId, let entity = world.entity(id: id) {
+            append("You look at \(entity.label).")
+            return
+        }
+        let nearby = world.entities
+            .filter { $0.id != player.id }
+            .sorted {
+                RaidMath.distance(x1: player.x, z1: player.z, x2: $0.x, z2: $0.z)
+                    < RaidMath.distance(x1: player.x, z1: player.z, x2: $1.x, z2: $1.z)
+            }
+            .prefix(3)
+            .map(\.label)
+        if nearby.isEmpty {
+            append("You see the raid hall.")
+        } else {
+            append("You see \(nearby.joined(separator: ", ")).")
+        }
     }
 
     // MARK: - Simulation

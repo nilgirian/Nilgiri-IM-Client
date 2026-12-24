@@ -32,11 +32,24 @@ struct RaidLaunchButton: View {
 /// Landscape 3D raid: sandbox by default, with a live WebSocket join sheet.
 struct RaidView: View {
     @EnvironmentObject private var raidLaunch: RaidLaunchStore
+    @EnvironmentObject private var menu: ActionMenuStore
     @StateObject private var raid: RaidSession
+    @StateObject private var keyboardPrefs = KeyboardHidePreferences()
     @State private var showLiveSheet = false
+    @State private var actionSlotsOpenRequest = false
+    /// Play-area frame for the right-edge action-menu swipe strip.
+    @State private var playFrame: CGRect = .zero
 
     init(playerName: String) {
         _raid = StateObject(wrappedValue: RaidSession(playerName: playerName))
+    }
+
+    /// Raid equivalent of the transcript hilite: the targeted entity's label.
+    private var raidTargetName: String? {
+        guard let id = raid.world.targetedId, let entity = raid.world.entity(id: id) else {
+            return nil
+        }
+        return entity.label
     }
 
     var body: some View {
@@ -53,20 +66,54 @@ struct RaidView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
 
-                HStack {
+                HStack(alignment: .bottom, spacing: 0) {
                     RaidDPad { padX, padY in
                         raid.setPadMove(padX: padX, padY: padY)
                     }
                     .padding(.leading, 16)
                     .padding(.bottom, 78)
                     Spacer()
-                    RaidHotButtons(page: $raid.hotPage) { name in
-                        raid.hotButton(name)
+                    HotButtonStack(
+                        buttons: menu.buttons,
+                        target: raidTargetName,
+                        hideLabels: keyboardPrefs.hideHotButtonLabels,
+                        maxHeight: max(0, geo.size.height - 160)
+                    ) { button in
+                        sendHotButton(button)
                     }
-                    .padding(.trailing, 12)
-                    .padding(.bottom, 78)
+                    // Same trailing gap as the play screen, so the right-edge
+                    // action-menu strip keeps its swipe.
+                    Color.clear
+                        .frame(width: 28, height: 1)
+                        .allowsHitTesting(false)
                 }
+                .padding(.bottom, 8)
                 .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { playFrame = proxy.frame(in: .global) }
+                        .onChange(of: proxy.frame(in: .global)) { _, frame in
+                            playFrame = frame
+                        }
+                }
+                .allowsHitTesting(false)
+            }
+            .overlay {
+                ActionSlotsDrawer(
+                    menu: menu,
+                    openRequest: $actionSlotsOpenRequest,
+                    logFrame: playFrame,
+                    hilitedWord: raidTargetName,
+                    onOpenChange: { _ in },
+                    onSend: { text in
+                        raid.command(text)
+                    }
+                )
+            }
+            .accessibilityAction(named: Text("Action buttons")) {
+                actionSlotsOpenRequest.toggle()
             }
         }
         .background(Color.black)
@@ -74,6 +121,7 @@ struct RaidView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             RaidOrientation.lockLandscape()
+            keyboardPrefs.reload()
             raid.onDismiss = {
                 raidLaunch.close()
             }
@@ -86,6 +134,12 @@ struct RaidView: View {
             RaidLiveJoinSheet(raid: raid)
         }
         .preferredColorScheme(.dark)
+    }
+
+    /// Same join as a play-screen hot button: action text, plus the target when one is set.
+    private func sendHotButton(_ button: HotButton) {
+        guard let text = ActionShortcut.command(text: button.text, target: raidTargetName) else { return }
+        raid.command(text)
     }
 
     private var topBar: some View {
@@ -103,9 +157,12 @@ struct RaidView: View {
             Spacer()
 
             if let player = raid.world.selfPlayer {
-                Text(hpLine(player))
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.white.opacity(0.85))
+                HStack(spacing: 8) {
+                    Text(hpLine(player))
+                    Text(manaLine(player))
+                }
+                .font(.caption.monospaced())
+                .foregroundStyle(.white.opacity(0.85))
             }
 
             Button(raid.cameraMode == .thirdPerson ? "1st" : "3rd") {
@@ -182,6 +239,12 @@ struct RaidView: View {
         let hp = Int(player.hp ?? 0)
         let maxHp = Int(player.maxHp ?? 0)
         return "HP \(hp)/\(maxHp)"
+    }
+
+    private func manaLine(_ player: RaidEntity) -> String {
+        let mana = Int(player.mana ?? 0)
+        let maxMana = Int(player.maxMana ?? 0)
+        return "Mana \(mana)/\(maxMana)"
     }
 }
 
@@ -277,52 +340,3 @@ private struct RaidDPad: View {
     }
 }
 
-/// Right-rail hot buttons. Horizontal swipe pages extra slots.
-private struct RaidHotButtons: View {
-    @Binding var page: Int
-    var onPress: (String) -> Void
-
-    private let pages: [[String]] = [
-        ["Attack", "Kick", "Heal", "Bless"],
-        ["Fireball", "Loot/Use", "Leave"]
-    ]
-
-    var body: some View {
-        VStack(spacing: 8) {
-            ForEach(pages[safe: page] ?? pages[0], id: \.self) { name in
-                Button(name) {
-                    onPress(name)
-                }
-                .font(.caption.weight(.semibold))
-                .frame(width: 86, height: 34)
-                .background(Color.white.opacity(0.16))
-                .foregroundStyle(.white)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-            }
-            HStack(spacing: 6) {
-                ForEach(0..<pages.count, id: \.self) { index in
-                    Circle()
-                        .fill(index == page ? Color.white : Color.white.opacity(0.3))
-                        .frame(width: 6, height: 6)
-                }
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
-                    if value.translation.width < -24 {
-                        page = min(page + 1, pages.count - 1)
-                    } else if value.translation.width > 24 {
-                        page = max(page - 1, 0)
-                    }
-                }
-        )
-        .accessibilityHint("Swipe sideways for more actions.")
-    }
-}
-
-private extension Array {
-    subscript(safe index: Int) -> Element? {
-        indices.contains(index) ? self[index] : nil
-    }
-}

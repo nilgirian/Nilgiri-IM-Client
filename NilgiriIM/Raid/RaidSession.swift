@@ -28,7 +28,6 @@ final class RaidSession: ObservableObject {
     @Published var showKeyboard = false
     @Published var commandText = ""
     @Published var ended = false
-    @Published var hotPage = 0
 
     let playerName: String
     private var sandbox: RaidSandboxEngine?
@@ -221,6 +220,12 @@ final class RaidSession: ObservableObject {
     func submitCommand() {
         let text = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
         commandText = ""
+        command(text)
+    }
+
+    /// Hot buttons, the action menu, and the typed line all land here.
+    func command(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.isEmpty == false else { return }
         if mode == .sandbox {
             sandbox?.command(text)
