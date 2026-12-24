@@ -46,8 +46,14 @@ enum RaidMath {
     /// Camera-orbit pitch rate at full D-pad deflection, radians per second.
     static let orbitPitchRate = 1.6
     static let defaultOrbitYaw = 0.0
-    /// Default 3rd-person elevation (~64°) so a 220 ft hemisphere sits ~200 ft above the floor.
-    static let defaultOrbitPitch = 1.12
+    /// Default 3rd-person elevation (~64°) so a 163.3 ft hemisphere sits ~150 ft above the floor.
+    static let defaultThirdPersonElevation = 1.12
+    static let defaultOrbitPitch = defaultThirdPersonElevation
+    /// 1st-person looks straight ahead at the horizon.
+    static let defaultFirstPersonYaw = 0.0
+    static let defaultFirstPersonPitch = 0.0
+    /// Eye height used by the 1st-person camera, feet above the floor.
+    static let firstPersonEyeHeight = 5.2
     /// ~8° behind-the-shoulder up to ~85° near top-down. Stay off the 90° pole.
     static let thirdPersonPitchMin = 0.14
     static let thirdPersonPitchMax = 1.48
@@ -55,8 +61,9 @@ enum RaidMath {
     static let firstPersonPitchMax = 0.65
     /// 3rd-person look target and hemisphere centre, feet above the floor.
     static let thirdPersonTargetY = 3.0
-    /// Default hemisphere radius at `zoom = 1`. `R = 220 / zoom`.
-    static let thirdPersonHemisphereRadius = 220.0
+    /// Default hemisphere radius at `zoom = 1`. `R = 163.3 / zoom`.
+    /// `3.0 + 163.3 * sin(1.12) ≈ 150.0 ft` above the floor.
+    static let thirdPersonHemisphereRadius = 163.3
     static let thirdPersonRadiusMin = 20.0
     static let thirdPersonRadiusMax = 450.0
     static let defaultZoom = 1.0
@@ -383,9 +390,39 @@ enum RaidMath {
         clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
     }
 
-    /// Hemisphere radius. Default `zoom = 1` yields `R = 220 ft`.
+    /// Hemisphere radius. Default `zoom = 1` yields `R = 163.3 ft`.
     static func thirdPersonRadius(zoom: Double) -> Double {
         thirdPersonHemisphereRadius / clampZoom(zoom)
+    }
+
+    /// Default 3rd-person camera height above the floor, feet.
+    static func defaultThirdPersonCameraHeight() -> Double {
+        thirdPersonCameraPose(
+            playerX: 0,
+            playerZ: 0,
+            playerFacing: 0,
+            orbitYaw: defaultOrbitYaw,
+            elevation: defaultThirdPersonElevation,
+            zoom: defaultZoom
+        ).y
+    }
+
+    /// 1st-person look target. `pitch = 0` looks straight ahead at eye height.
+    static func firstPersonLookTarget(
+        playerX: Double,
+        playerZ: Double,
+        playerFacing: Double,
+        orbitYaw: Double,
+        pitch: Double,
+        lookDistance: Double = 20
+    ) -> (x: Double, y: Double, z: Double) {
+        let lookYaw = lockedCameraLookYaw(playerFacing: playerFacing, orbitYaw: orbitYaw)
+        let clamped = clampOrbitPitch(pitch, firstPerson: true)
+        return (
+            playerX + cos(lookYaw) * lookDistance,
+            firstPersonEyeHeight + tan(clamped) * lookDistance,
+            playerZ + sin(lookYaw) * lookDistance
+        )
     }
 
     /// Camera pose on the hemisphere centred at `(playerX, thirdPersonTargetY, playerZ)`.

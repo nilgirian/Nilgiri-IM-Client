@@ -91,23 +91,6 @@ struct RaidView: View {
                 }
                 .padding(.bottom, 8)
                 .frame(maxHeight: .infinity, alignment: .bottom)
-
-                VStack(spacing: 0) {
-                    Color.clear
-                        .frame(height: 44)
-                        .allowsHitTesting(false)
-                    HStack(alignment: .top, spacing: 0) {
-                        Spacer()
-                        RaidStrafeButtons { strafe in
-                            raid.setStrafe(strafe)
-                        }
-                        Color.clear
-                            .frame(width: 52, height: 1)
-                            .allowsHitTesting(false)
-                    }
-                    Spacer()
-                }
-                .padding(.top, 8)
             }
             .background {
                 GeometryReader { proxy in
@@ -131,6 +114,13 @@ struct RaidView: View {
                     },
                     flushTrailingEdge: true
                 )
+            }
+            .overlay(alignment: .topTrailing) {
+                RaidStrafeButtons { strafe in
+                    raid.setStrafe(strafe)
+                }
+                .padding(.top, 52)
+                .padding(.trailing, 52)
             }
             .accessibilityAction(named: Text("Action buttons")) {
                 actionSlotsOpenRequest.toggle()
@@ -326,6 +316,7 @@ private struct RaidChromeButtonStyle: ButtonStyle {
 }
 
 /// Press-and-hold lateral strafe. Left / Right never turn the player.
+/// UIKit touch-down fires on `touchesBegan` with no SwiftUI gesture delay.
 private struct RaidStrafeButtons: View {
     var onChange: (Double) -> Void
     @State private var leftHeld = false
@@ -333,14 +324,24 @@ private struct RaidStrafeButtons: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            strafeButton(systemName: "chevron.left", held: leftHeld, label: "Strafe left") { holding in
+            RaidImmediateHoldButton(
+                systemName: "chevron.left",
+                held: leftHeld,
+                accessibilityLabel: "Strafe left"
+            ) { holding in
                 leftHeld = holding
                 emit(left: holding, right: rightHeld)
             }
-            strafeButton(systemName: "chevron.right", held: rightHeld, label: "Strafe right") { holding in
+            .frame(width: 40, height: 40)
+            RaidImmediateHoldButton(
+                systemName: "chevron.right",
+                held: rightHeld,
+                accessibilityLabel: "Strafe right"
+            ) { holding in
                 rightHeld = holding
                 emit(left: leftHeld, right: holding)
             }
+            .frame(width: 40, height: 40)
         }
         .onDisappear {
             leftHeld = false
@@ -355,36 +356,106 @@ private struct RaidStrafeButtons: View {
         if left { value -= 1 }
         onChange(value)
     }
+}
 
-    private func strafeButton(
-        systemName: String,
-        held: Bool,
-        label: String,
-        onHold: @escaping (Bool) -> Void
-    ) -> some View {
-        Image(systemName: systemName)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(held ? Color.black : Color.white)
-            .frame(width: 40, height: 40)
-            .background(held ? Color.yellow : Color.white.opacity(0.16))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(held ? Color.yellow : Color.white.opacity(0.35), lineWidth: held ? 2 : 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        onHold(true)
-                    }
-                    .onEnded { _ in
-                        onHold(false)
-                    }
-            )
-            .accessibilityAddTraits(.isButton)
-            .accessibilityLabel(label)
-            .accessibilityHint("Hold to sidestep without turning.")
+/// Immediate press-and-hold control. `touchesBegan` reports down on contact.
+private struct RaidImmediateHoldButton: UIViewRepresentable {
+    var systemName: String
+    var held: Bool
+    var accessibilityLabel: String
+    var onPressChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> RaidImmediateHoldView {
+        let view = RaidImmediateHoldView()
+        view.isMultipleTouchEnabled = true
+        view.onPressChanged = onPressChanged
+        view.apply(systemName: systemName, held: held, accessibilityLabel: accessibilityLabel)
+        return view
+    }
+
+    func updateUIView(_ view: RaidImmediateHoldView, context: Context) {
+        view.isMultipleTouchEnabled = true
+        view.onPressChanged = onPressChanged
+        view.apply(systemName: systemName, held: held, accessibilityLabel: accessibilityLabel)
+    }
+}
+
+/// UIView that reports press state from raw touches, skipping gesture recognizers.
+final class RaidImmediateHoldView: UIView {
+    var onPressChanged: ((Bool) -> Void)?
+    private let iconView = UIImageView()
+    private var tracking = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        isMultipleTouchEnabled = true
+        isExclusiveTouch = false
+        isUserInteractionEnabled = true
+        isAccessibilityElement = true
+        accessibilityTraits = .button
+        accessibilityHint = "Hold to sidestep without turning."
+        layer.cornerRadius = 10
+        layer.masksToBounds = true
+        iconView.contentMode = .center
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 40),
+            heightAnchor.constraint(equalToConstant: 40),
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+        apply(systemName: "chevron.left", held: false, accessibilityLabel: "Strafe")
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: 40, height: 40)
+    }
+
+    func apply(systemName: String, held: Bool, accessibilityLabel: String) {
+        let symbol = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+        iconView.image = UIImage(systemName: systemName, withConfiguration: symbol)
+        iconView.tintColor = held ? .black : .white
+        backgroundColor = held
+            ? .systemYellow
+            : UIColor.white.withAlphaComponent(0.16)
+        layer.borderColor = (held ? UIColor.systemYellow : UIColor.white.withAlphaComponent(0.35)).cgColor
+        layer.borderWidth = held ? 2 : 1
+        self.accessibilityLabel = accessibilityLabel
+        if held {
+            accessibilityTraits.insert(.selected)
+        } else {
+            accessibilityTraits.remove(.selected)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if tracking == false {
+            tracking = true
+            onPressChanged?(true)
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endTrackingIfIdle(event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endTrackingIfIdle(event)
+    }
+
+    private func endTrackingIfIdle(_ event: UIEvent?) {
+        let remaining = event?.touches(for: self)?.contains {
+            $0.phase != .ended && $0.phase != .cancelled
+        } ?? false
+        guard tracking, remaining == false else { return }
+        tracking = false
+        onPressChanged?(false)
     }
 }
 
@@ -421,7 +492,7 @@ private struct RaidCameraOrbitButton: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel(active ? "Lock camera" : "Move camera")
             .accessibilityAddTraits(active ? .isSelected : [])
-            .accessibilityHint("Tap to orbit the camera. Double tap to reset the camera behind the player.")
+            .accessibilityHint("Tap to orbit the camera. Double tap to reset the active camera.")
             .accessibilityAction {
                 onSingleTap()
             }

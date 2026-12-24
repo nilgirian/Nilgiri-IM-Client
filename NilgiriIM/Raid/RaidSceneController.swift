@@ -24,7 +24,7 @@ final class RaidSceneController: NSObject {
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
     var orbitYaw: Float = 0
-    /// 3rd-person elevation in radians. Default `1.12` sits ~200 ft above the floor.
+    /// 3rd-person elevation in radians. Default `1.12` sits ~150 ft above the floor.
     var orbitPitch: Float = Float(RaidMath.defaultOrbitPitch)
     var zoom: Float = Float(RaidMath.defaultZoom)
 
@@ -124,7 +124,7 @@ final class RaidSceneController: NSObject {
         scene.rootNode.addChildNode(sun)
 
         scene.background.contents = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
-        // Keep the 1000×500 room readable from the ~200–450 ft tactical camera.
+        // Keep the 1000×500 room readable from the ~150–450 ft tactical camera.
         scene.fogStartDistance = 900
         scene.fogEndDistance = 1900
         scene.fogColor = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
@@ -394,20 +394,21 @@ final class RaidSceneController: NSObject {
         guard let player = world.selfPlayer else { return }
         let px = Float(player.x)
         let pz = Float(player.z)
-        let lookYaw = Float(RaidMath.lockedCameraLookYaw(playerFacing: player.facing, orbitYaw: Double(orbitYaw)))
         cameraNode.camera?.projectionDirection = .horizontal
 
         if cameraMode == .firstPerson {
             cameraNode.camera?.fieldOfView = CGFloat(RaidMath.firstPersonHorizontalFOV(zoom: Double(zoom)))
-            let eye: Float = 5.2
-            let lookDistance: Float = 20
-            let pitch = Float(RaidMath.clampOrbitPitch(Double(orbitPitch), firstPerson: true))
-            let lx = px + cos(lookYaw) * lookDistance
-            let lz = pz + sin(lookYaw) * lookDistance
-            let ly = eye + tan(pitch) * lookDistance
+            let eye = Float(RaidMath.firstPersonEyeHeight)
+            let look = RaidMath.firstPersonLookTarget(
+                playerX: player.x,
+                playerZ: player.z,
+                playerFacing: player.facing,
+                orbitYaw: Double(orbitYaw),
+                pitch: Double(orbitPitch)
+            )
             cameraNode.simdTransform = RaidMath.makeLevelCameraTransform(
                 from: SIMD3<Float>(px, eye, pz),
-                to: SIMD3<Float>(lx, ly, lz)
+                to: SIMD3<Float>(Float(look.x), Float(look.y), Float(look.z))
             )
             updateWallOcclusion(cameraX: Double(px), cameraZ: Double(pz), playerX: player.x, playerZ: player.z, firstPerson: true)
             return
