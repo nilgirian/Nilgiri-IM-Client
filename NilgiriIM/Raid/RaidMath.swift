@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// Phase 1 raid constants and 2D floor-plane math from `DESIGN.md` and `PROTOCOL.md`.
 /// Distances are feet. Angles are radians (`0` faces `+x`, `π/2` faces `+z`).
@@ -349,6 +350,40 @@ enum RaidMath {
             firstPerson: firstPerson
         )
         return (nextYaw, nextPitch)
+    }
+
+    /// Zero-roll SceneKit camera transform. Cameras look down local `-Z`, so
+    /// column 2 is `-forward`. Right-handed: `right × up = -forward`, det `+1`.
+    static func makeLevelCameraTransform(
+        from position: SIMD3<Float>,
+        to target: SIMD3<Float>
+    ) -> simd_float4x4 {
+        var forward = target - position
+        let forwardLength = simd_length(forward)
+        if forwardLength < 1e-8 {
+            forward = SIMD3<Float>(0, 0, -1)
+        } else {
+            forward /= forwardLength
+        }
+
+        let worldUp = SIMD3<Float>(0, 1, 0)
+        var right = simd_cross(forward, worldUp)
+        // Vertical look makes `forward × worldUp` vanish; pick a fallback axis.
+        if simd_length_squared(right) < 1e-10 {
+            right = simd_cross(forward, SIMD3<Float>(0, 0, 1))
+            if simd_length_squared(right) < 1e-10 {
+                right = SIMD3<Float>(1, 0, 0)
+            }
+        }
+        right = simd_normalize(right)
+        let up = simd_cross(right, forward)
+
+        return simd_float4x4(columns: (
+            SIMD4<Float>(right, 0),
+            SIMD4<Float>(up, 0),
+            SIMD4<Float>(-forward, 0),
+            SIMD4<Float>(position, 1)
+        ))
     }
 
     /// SceneKit `eulerAngles.y = θ` rotates local `+X` to `(cos θ, 0, −sin θ)`.

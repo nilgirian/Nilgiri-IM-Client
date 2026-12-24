@@ -1,4 +1,5 @@
 import SceneKit
+import simd
 import UIKit
 
 /// Builds and updates the Phase 1 SceneKit stand-ins for Room 1202.
@@ -348,13 +349,15 @@ final class RaidSceneController: NSObject {
 
         if cameraMode == .firstPerson {
             let eye: Float = 5.2
-            cameraNode.position = SCNVector3(px, eye, pz)
             let lookDistance: Float = 20
             let pitch = Float(RaidMath.clampOrbitPitch(Double(orbitPitch), firstPerson: true))
             let lx = px + cos(lookYaw) * lookDistance
             let lz = pz + sin(lookYaw) * lookDistance
             let ly = eye + tan(pitch) * lookDistance
-            cameraNode.look(at: SCNVector3(lx, ly, lz))
+            cameraNode.simdTransform = RaidMath.makeLevelCameraTransform(
+                from: SIMD3<Float>(px, eye, pz),
+                to: SIMD3<Float>(lx, ly, lz)
+            )
             return
         }
 
@@ -365,8 +368,10 @@ final class RaidSceneController: NSObject {
         let yaw = Float(RaidMath.lockedCameraPositionYaw(playerFacing: player.facing, orbitYaw: Double(orbitYaw)))
         let cx = px + cos(yaw) * distance
         let cz = pz + sin(yaw) * distance
-        cameraNode.position = SCNVector3(cx, max(3, height), cz)
-        cameraNode.look(at: SCNVector3(px, 3, pz))
+        cameraNode.simdTransform = RaidMath.makeLevelCameraTransform(
+            from: SIMD3<Float>(cx, max(3, height), cz),
+            to: SIMD3<Float>(px, 3, pz)
+        )
     }
 }
 

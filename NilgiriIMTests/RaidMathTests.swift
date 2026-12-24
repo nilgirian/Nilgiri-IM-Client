@@ -1,3 +1,4 @@
+import simd
 import XCTest
 @testable import NilgiriIM
 
@@ -273,6 +274,40 @@ final class RaidMathTests: XCTestCase {
         )
     }
 
+    func testCameraHorizonStaysLevelAcrossPitchedTurns() {
+        let dt = 1.0 / RaidMath.defaultTickHz
+        let stepsPerTurn = Int(ceil((2 * Double.pi) / (RaidMath.turnRate * dt)))
+        let player = SIMD3<Float>(2, 0, 250)
+
+        for firstPerson in [false, true] {
+            let pitch = Float(
+                RaidMath.clampOrbitPitch(RaidMath.defaultOrbitPitch, firstPerson: firstPerson)
+            )
+            for padX in [-1.0, 1.0] {
+                var yaw = 0.0
+                for spin in 0..<10 {
+                    for step in 0..<stepsPerTurn {
+                        yaw = RaidMath.steerFacing(facing: yaw, padX: padX, dt: dt)
+                        let pose = pitchedCameraPose(
+                            player: player,
+                            yaw: Float(yaw),
+                            pitch: pitch,
+                            firstPerson: firstPerson
+                        )
+                        let transform = RaidMath.makeLevelCameraTransform(
+                            from: pose.position,
+                            to: pose.target
+                        )
+                        assertLevelCameraTransform(
+                            transform,
+                            context: "fp=\(firstPerson) padX=\(padX) spin=\(spin) step=\(step) yaw=\(yaw)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     func testHotButtonCommandAppendsTarget() {
         XCTAssertEqual(ActionShortcut.command(text: "hit", target: nil), "hit")
         XCTAssertEqual(ActionShortcut.command(text: "hit", target: "fido"), "hit fido")
@@ -290,5 +325,46 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(engine.log.last, "quaff blue")
         engine.command("recite recall")
         XCTAssertEqual(engine.log.last, "recite recall")
+    }
+
+    private func pitchedCameraPose(
+        player: SIMD3<Float>,
+        yaw: Float,
+        pitch: Float,
+        firstPerson: Bool
+    ) -> (position: SIMD3<Float>, target: SIMD3<Float>) {
+        if firstPerson {
+            let eye: Float = 5.2
+            let lookDistance: Float = 20
+            let position = SIMD3<Float>(player.x, eye, player.z)
+            let target = SIMD3<Float>(
+                player.x + cos(yaw) * lookDistance,
+                eye + tan(pitch) * lookDistance,
+                player.z + sin(yaw) * lookDistance
+            )
+            return (position, target)
+        }
+
+        let distance: Float = 22
+        let height = max(3, Float(12) + pitch * 10)
+        let positionYaw = yaw + .pi
+        let position = SIMD3<Float>(
+            player.x + cos(positionYaw) * distance,
+            height,
+            player.z + sin(positionYaw) * distance
+        )
+        return (position, SIMD3<Float>(player.x, 3, player.z))
+    }
+
+    /// Horizon is level when roll is zero: world-right stays in the XZ plane,
+    /// world-up keeps a positive Y, and the 3×3 basis stays right-handed.
+    private func assertLevelCameraTransform(_ transform: simd_float4x4, context: String) {
+        let right = SIMD3<Float>(transform.columns.0.x, transform.columns.0.y, transform.columns.0.z)
+        let up = SIMD3<Float>(transform.columns.1.x, transform.columns.1.y, transform.columns.1.z)
+        let back = SIMD3<Float>(transform.columns.2.x, transform.columns.2.y, transform.columns.2.z)
+        XCTAssertLessThan(abs(right.y), 1e-5, "roll leaked into world-right (\(context))")
+        XCTAssertGreaterThan(up.y, 0, "camera flipped upside down (\(context))")
+        let rotation = simd_float3x3(columns: (right, up, back))
+        XCTAssertEqual(simd_determinant(rotation), 1, accuracy: 1e-5, "basis is not right-handed (\(context))")
     }
 }
