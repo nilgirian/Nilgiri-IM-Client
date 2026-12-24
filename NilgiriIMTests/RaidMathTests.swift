@@ -126,6 +126,46 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(backpedal.dz, -sin(0.4), accuracy: 1e-9)
     }
 
+    func testStrafeRightAndLeftKeepFacing() {
+        // Looking along +X, Right is +Z and Left is −Z. Facing stays 0.
+        let right = RaidMath.facingRelativeStrafe(strafe: 1, facing: 0)
+        XCTAssertEqual(right.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(right.dz, 1, accuracy: 1e-9)
+
+        let left = RaidMath.facingRelativeStrafe(strafe: -1, facing: 0)
+        XCTAssertEqual(left.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(left.dz, -1, accuracy: 1e-9)
+
+        let heldRight = RaidMath.applyTankSteerAndStrafe(
+            facing: 0, padX: 0, padY: 0, strafe: 1, dt: 0.2
+        )
+        XCTAssertEqual(heldRight.facing, 0, accuracy: 1e-9)
+        XCTAssertEqual(heldRight.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(heldRight.dz, 1, accuracy: 1e-9)
+
+        let heldLeft = RaidMath.applyTankSteerAndStrafe(
+            facing: 0, padX: 0, padY: 0, strafe: -1, dt: 0.2
+        )
+        XCTAssertEqual(heldLeft.facing, 0, accuracy: 1e-9)
+        XCTAssertEqual(heldLeft.dx, 0, accuracy: 1e-9)
+        XCTAssertEqual(heldLeft.dz, -1, accuracy: 1e-9)
+
+        let facing = 0.7
+        let northRight = RaidMath.facingRelativeStrafe(strafe: 1, facing: facing)
+        XCTAssertEqual(northRight.dx, -sin(facing), accuracy: 1e-9)
+        XCTAssertEqual(northRight.dz, cos(facing), accuracy: 1e-9)
+        let combined = RaidMath.applyTankSteerAndStrafe(
+            facing: facing, padX: 0, padY: 1, strafe: 1, dt: 0.1
+        )
+        XCTAssertEqual(combined.facing, facing, accuracy: 1e-9)
+        let expected = RaidMath.normalizeMove(
+            dx: cos(facing) - sin(facing),
+            dz: sin(facing) + cos(facing)
+        )
+        XCTAssertEqual(combined.dx, expected.dx, accuracy: 1e-9)
+        XCTAssertEqual(combined.dz, expected.dz, accuracy: 1e-9)
+    }
+
     func testLockedCameraSitsBehindPlayerFacing() {
         XCTAssertEqual(RaidMath.lockedCameraLookYaw(playerFacing: 0, orbitYaw: 0), 0, accuracy: 1e-9)
         XCTAssertEqual(
@@ -197,7 +237,7 @@ final class RaidMathTests: XCTestCase {
         let playerZ = 250.0
         let targetY = RaidMath.thirdPersonTargetY
         let radius = RaidMath.thirdPersonRadius(zoom: RaidMath.defaultZoom)
-        XCTAssertEqual(radius, 30, accuracy: 1e-9)
+        XCTAssertEqual(radius, 220, accuracy: 1e-9)
 
         let defaultPose = RaidMath.thirdPersonCameraPose(
             playerX: playerX,
@@ -207,8 +247,55 @@ final class RaidMathTests: XCTestCase {
             elevation: RaidMath.defaultOrbitPitch,
             zoom: RaidMath.defaultZoom
         )
-        XCTAssertGreaterThanOrEqual(defaultPose.y, 29)
-        XCTAssertLessThanOrEqual(defaultPose.y, 31)
+        XCTAssertGreaterThanOrEqual(defaultPose.y, 195)
+        XCTAssertLessThanOrEqual(defaultPose.y, 205)
+
+        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.maxCameraZoom), 20, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 450, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.maxCameraZoom, 11, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.clampZoom(20), 11, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.clampZoom(0.1), RaidMath.minCameraZoom, accuracy: 1e-9)
+
+        let closePose = RaidMath.thirdPersonCameraPose(
+            playerX: playerX,
+            playerZ: playerZ,
+            playerFacing: 0,
+            orbitYaw: 0,
+            elevation: RaidMath.defaultOrbitPitch,
+            zoom: RaidMath.maxCameraZoom
+        )
+        let closeRadius = sqrt(
+            pow(closePose.x - playerX, 2)
+                + pow(closePose.y - targetY, 2)
+                + pow(closePose.z - playerZ, 2)
+        )
+        XCTAssertEqual(closeRadius, 20, accuracy: 1e-5)
+
+        let widePose = RaidMath.thirdPersonCameraPose(
+            playerX: playerX,
+            playerZ: playerZ,
+            playerFacing: 0,
+            orbitYaw: 0,
+            elevation: RaidMath.defaultOrbitPitch,
+            zoom: RaidMath.minCameraZoom
+        )
+        let wideRadius = sqrt(
+            pow(widePose.x - playerX, 2)
+                + pow(widePose.y - targetY, 2)
+                + pow(widePose.z - playerZ, 2)
+        )
+        XCTAssertEqual(wideRadius, 450, accuracy: 1e-5)
+
+        let closeTransform = RaidMath.makeLevelCameraTransform(
+            from: SIMD3<Float>(Float(closePose.x), Float(closePose.y), Float(closePose.z)),
+            to: SIMD3<Float>(Float(playerX), Float(targetY), Float(playerZ))
+        )
+        assertLevelCameraTransform(closeTransform, context: "close-up zoom")
+        let wideTransform = RaidMath.makeLevelCameraTransform(
+            from: SIMD3<Float>(Float(widePose.x), Float(widePose.y), Float(widePose.z)),
+            to: SIMD3<Float>(Float(playerX), Float(targetY), Float(playerZ))
+        )
+        assertLevelCameraTransform(wideTransform, context: "wide tactical zoom")
 
         let elevations = [RaidMath.thirdPersonPitchMin, 0.6, RaidMath.defaultOrbitPitch, 1.3, RaidMath.thirdPersonPitchMax]
         let yaws = [0.0, 0.7, Double.pi / 2, Double.pi, -1.2, 2.4]
@@ -433,6 +520,21 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(engine.log.last, "quaff blue")
         engine.command("recite recall")
         XCTAssertEqual(engine.log.last, "recite recall")
+    }
+
+    func testSandboxStrafeMovesWithoutChangingFacing() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        let start = engine.world.selfPlayer
+        XCTAssertEqual(start?.facing ?? -1, 0, accuracy: 1e-9)
+        let startZ = start?.z ?? 0
+        let strafe = RaidMath.facingRelativeStrafe(strafe: 1, facing: start?.facing ?? 0)
+        engine.setFacing(start?.facing ?? 0)
+        engine.setMove(dx: strafe.dx, dz: strafe.dz)
+        engine.tick(dt: 0.25, now: 1)
+        let moved = engine.world.selfPlayer
+        XCTAssertEqual(moved?.facing ?? -1, 0, accuracy: 1e-9)
+        XCTAssertEqual(moved?.x ?? -1, start?.x ?? 0, accuracy: 1e-6)
+        XCTAssertGreaterThan(moved?.z ?? 0, startZ)
     }
 
     private func pitchedCameraPose(

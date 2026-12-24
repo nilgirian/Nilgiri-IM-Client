@@ -46,7 +46,7 @@ enum RaidMath {
     /// Camera-orbit pitch rate at full D-pad deflection, radians per second.
     static let orbitPitchRate = 1.6
     static let defaultOrbitYaw = 0.0
-    /// Default 3rd-person elevation (~64°) so a 30 ft hemisphere sits ~30 ft above the floor.
+    /// Default 3rd-person elevation (~64°) so a 220 ft hemisphere sits ~200 ft above the floor.
     static let defaultOrbitPitch = 1.12
     /// ~8° behind-the-shoulder up to ~85° near top-down. Stay off the 90° pole.
     static let thirdPersonPitchMin = 0.14
@@ -55,10 +55,10 @@ enum RaidMath {
     static let firstPersonPitchMax = 0.65
     /// 3rd-person look target and hemisphere centre, feet above the floor.
     static let thirdPersonTargetY = 3.0
-    /// Default hemisphere radius at `zoom = 1`. `R = 30 / zoom`.
-    static let thirdPersonHemisphereRadius = 30.0
-    static let thirdPersonRadiusMin = 10.0
-    static let thirdPersonRadiusMax = 65.0
+    /// Default hemisphere radius at `zoom = 1`. `R = 220 / zoom`.
+    static let thirdPersonHemisphereRadius = 220.0
+    static let thirdPersonRadiusMin = 20.0
+    static let thirdPersonRadiusMax = 450.0
     static let defaultZoom = 1.0
     static let minCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMax
     static let maxCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMin
@@ -325,9 +325,38 @@ enum RaidMath {
         dt: Double,
         turnRate: Double = turnRate
     ) -> (facing: Double, dx: Double, dz: Double) {
+        applyTankSteerAndStrafe(
+            facing: facing,
+            padX: padX,
+            padY: padY,
+            strafe: 0,
+            dt: dt,
+            turnRate: turnRate
+        )
+    }
+
+    /// Lateral step without turning. `strafe > 0` is Right.
+    /// Right-handed SceneKit: looking along `+X` (`facing = 0`), Right is `+Z`
+    /// `(-sin, cos)` and Left is `-Z` `(sin, -cos)`. Facing itself is unchanged.
+    static func facingRelativeStrafe(strafe: Double, facing: Double) -> (dx: Double, dz: Double) {
+        let amount = clamp(strafe, min: -1, max: 1)
+        return (amount * -sin(facing), amount * cos(facing))
+    }
+
+    /// Tank steer, then add a facing-relative strafe. Strafe never writes `facing`.
+    static func applyTankSteerAndStrafe(
+        facing: Double,
+        padX: Double,
+        padY: Double,
+        strafe: Double,
+        dt: Double,
+        turnRate: Double = turnRate
+    ) -> (facing: Double, dx: Double, dz: Double) {
         let nextFacing = steerFacing(facing: facing, padX: padX, dt: dt, turnRate: turnRate)
-        let move = facingRelativeMove(padY: padY, facing: nextFacing)
-        return (nextFacing, move.dx, move.dz)
+        let walk = facingRelativeMove(padY: padY, facing: nextFacing)
+        let side = facingRelativeStrafe(strafe: strafe, facing: nextFacing)
+        let combined = normalizeMove(dx: walk.dx + side.dx, dz: walk.dz + side.dz)
+        return (nextFacing, combined.dx, combined.dz)
     }
 
     /// Look yaw for a camera locked behind the player. `orbitYaw = 0` looks along `playerFacing`.
@@ -354,7 +383,7 @@ enum RaidMath {
         clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
     }
 
-    /// Hemisphere radius. Default `zoom = 1` yields `R = 30 ft`.
+    /// Hemisphere radius. Default `zoom = 1` yields `R = 220 ft`.
     static func thirdPersonRadius(zoom: Double) -> Double {
         thirdPersonHemisphereRadius / clampZoom(zoom)
     }

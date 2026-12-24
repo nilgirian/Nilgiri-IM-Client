@@ -88,14 +88,26 @@ struct RaidView: View {
                     ) { button in
                         sendHotButton(button)
                     }
-                    // Same trailing gap as the play screen, so the right-edge
-                    // action-menu strip keeps its swipe.
-                    Color.clear
-                        .frame(width: 28, height: 1)
-                        .allowsHitTesting(false)
                 }
                 .padding(.bottom, 8)
                 .frame(maxHeight: .infinity, alignment: .bottom)
+
+                VStack(spacing: 0) {
+                    Color.clear
+                        .frame(height: 44)
+                        .allowsHitTesting(false)
+                    HStack(alignment: .top, spacing: 0) {
+                        Spacer()
+                        RaidStrafeButtons { strafe in
+                            raid.setStrafe(strafe)
+                        }
+                        Color.clear
+                            .frame(width: 52, height: 1)
+                            .allowsHitTesting(false)
+                    }
+                    Spacer()
+                }
+                .padding(.top, 8)
             }
             .background {
                 GeometryReader { proxy in
@@ -116,7 +128,8 @@ struct RaidView: View {
                     onOpenChange: { _ in },
                     onSend: { text in
                         raid.command(text)
-                    }
+                    },
+                    flushTrailingEdge: true
                 )
             }
             .accessibilityAction(named: Text("Action buttons")) {
@@ -128,12 +141,13 @@ struct RaidView: View {
         .persistentSystemOverlays(.hidden)
         .onAppear {
             RaidOrientation.lockLandscape()
-            keyboardPrefs.reload()
+            reloadPlayPreferences()
             raid.onDismiss = {
                 raidLaunch.close()
             }
         }
         .onDisappear {
+            raid.setStrafe(0)
             raid.shutdown()
             RaidOrientation.unlock()
         }
@@ -147,6 +161,15 @@ struct RaidView: View {
     private func sendHotButton(_ button: HotButton) {
         guard let text = ActionShortcut.command(text: button.text, target: raidTargetName) else { return }
         raid.command(text)
+    }
+
+    /// Load the same per-character hot buttons, action items, colours, and Matrix Mode
+    /// the play screen uses. Factory defaults stay only when this character never saved lists.
+    private func reloadPlayPreferences() {
+        CharacterPreferenceScope.adopt(raid.playerName)
+        keyboardPrefs.reload()
+        MatrixMode.shared.reload()
+        menu.reload()
     }
 
     private var topBar: some View {
@@ -299,6 +322,69 @@ private struct RaidChromeButtonStyle: ButtonStyle {
             .background(Color.white.opacity(configuration.isPressed ? 0.28 : 0.16))
             .foregroundStyle(.white)
             .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// Press-and-hold lateral strafe. Left / Right never turn the player.
+private struct RaidStrafeButtons: View {
+    var onChange: (Double) -> Void
+    @State private var leftHeld = false
+    @State private var rightHeld = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            strafeButton(systemName: "chevron.left", held: leftHeld, label: "Strafe left") { holding in
+                leftHeld = holding
+                emit(left: holding, right: rightHeld)
+            }
+            strafeButton(systemName: "chevron.right", held: rightHeld, label: "Strafe right") { holding in
+                rightHeld = holding
+                emit(left: leftHeld, right: holding)
+            }
+        }
+        .onDisappear {
+            leftHeld = false
+            rightHeld = false
+            onChange(0)
+        }
+    }
+
+    private func emit(left: Bool, right: Bool) {
+        var value = 0.0
+        if right { value += 1 }
+        if left { value -= 1 }
+        onChange(value)
+    }
+
+    private func strafeButton(
+        systemName: String,
+        held: Bool,
+        label: String,
+        onHold: @escaping (Bool) -> Void
+    ) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(held ? Color.black : Color.white)
+            .frame(width: 40, height: 40)
+            .background(held ? Color.yellow : Color.white.opacity(0.16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(held ? Color.yellow : Color.white.opacity(0.35), lineWidth: held ? 2 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        onHold(true)
+                    }
+                    .onEnded { _ in
+                        onHold(false)
+                    }
+            )
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(label)
+            .accessibilityHint("Hold to sidestep without turning.")
     }
 }
 
