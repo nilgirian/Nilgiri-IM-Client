@@ -354,7 +354,12 @@ final class RaidSceneController: NSObject {
             let lx = px + cos(lookYaw) * lookDistance
             let lz = pz + sin(lookYaw) * lookDistance
             let ly = eye + tan(pitch) * lookDistance
-            cameraNode.look(at: SCNVector3(lx, ly, lz))
+            // World-up keeps roll at 0; 1-arg look(at:) would accumulate tilt while turning.
+            cameraNode.look(
+                at: SCNVector3(lx, ly, lz),
+                up: SCNVector3(0, 1, 0),
+                localFront: SCNVector3(0, 0, -1)
+            )
             return
         }
 
@@ -366,7 +371,11 @@ final class RaidSceneController: NSObject {
         let cx = px + cos(yaw) * distance
         let cz = pz + sin(yaw) * distance
         cameraNode.position = SCNVector3(cx, max(3, height), cz)
-        cameraNode.look(at: SCNVector3(px, 3, pz))
+        cameraNode.look(
+            at: SCNVector3(px, 3, pz),
+            up: SCNVector3(0, 1, 0),
+            localFront: SCNVector3(0, 0, -1)
+        )
     }
 }
 

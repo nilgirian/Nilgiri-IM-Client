@@ -1,3 +1,4 @@
+import SceneKit
 import XCTest
 @testable import NilgiriIM
 
@@ -273,6 +274,53 @@ final class RaidMathTests: XCTestCase {
         )
     }
 
+    func testCameraHorizonStaysLevelAcrossPitchedTurns() {
+        let controller = RaidSceneController()
+        var world = RaidWorld.room1202Sandbox(playerName: "Nilgirian")
+        let dt = 1.0 / RaidMath.defaultTickHz
+
+        for mode in [RaidCameraMode.thirdPerson, .firstPerson] {
+            controller.cameraMode = mode
+            controller.orbitYaw = 0
+            controller.orbitPitch = Float(RaidMath.defaultOrbitPitch)
+
+            // Tank-steer: hold Right so facing (and the locked camera) spin 360°.
+            var facing = 0.0
+            let turnSteps = Int(ceil((2 * Double.pi) / (RaidMath.turnRate * dt))) + 2
+            for _ in 0..<turnSteps {
+                facing = RaidMath.steerFacing(facing: facing, padX: 1, dt: dt)
+                setPlayerFacing(&world, facing)
+                controller.apply(world: world)
+                assertLevelHorizon(controller.cameraNode, context: "\(mode) facing \(facing)")
+            }
+
+            // Camera-orbit: roll the D-pad in a circle while pitched.
+            var orbitYaw = 0.0
+            var orbitPitch = RaidMath.defaultOrbitPitch
+            let circleSteps = Int(ceil((2 * Double.pi) / (RaidMath.orbitYawRate * dt))) + 2
+            for step in 0..<(circleSteps * 3) {
+                let angle = Double(step) / Double(circleSteps) * 2 * Double.pi
+                let next = RaidMath.applyCameraOrbit(
+                    padX: cos(angle),
+                    padY: sin(angle),
+                    orbitYaw: orbitYaw,
+                    orbitPitch: orbitPitch,
+                    dt: dt,
+                    firstPerson: mode == .firstPerson
+                )
+                orbitYaw = next.orbitYaw
+                orbitPitch = next.orbitPitch
+                controller.orbitYaw = Float(orbitYaw)
+                controller.orbitPitch = Float(orbitPitch)
+                controller.apply(world: world)
+                assertLevelHorizon(
+                    controller.cameraNode,
+                    context: "\(mode) orbit yaw \(orbitYaw) pitch \(orbitPitch)"
+                )
+            }
+        }
+    }
+
     func testHotButtonCommandAppendsTarget() {
         XCTAssertEqual(ActionShortcut.command(text: "hit", target: nil), "hit")
         XCTAssertEqual(ActionShortcut.command(text: "hit", target: "fido"), "hit fido")
@@ -290,5 +338,22 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(engine.log.last, "quaff blue")
         engine.command("recite recall")
         XCTAssertEqual(engine.log.last, "recite recall")
+    }
+
+    private func setPlayerFacing(_ world: inout RaidWorld, _ facing: Double) {
+        guard var player = world.selfPlayer else {
+            XCTFail("sandbox world is missing the self player")
+            return
+        }
+        player.facing = facing
+        world.replace(player)
+    }
+
+    /// Horizon is level when roll is zero: world-right stays in the XZ plane and
+    /// world-up keeps a positive Y so the camera never sits upside down.
+    private func assertLevelHorizon(_ camera: SCNNode, context: String) {
+        XCTAssertEqual(camera.worldRight.y, 0, accuracy: 1e-4, "roll leaked into world-right (\(context))")
+        XCTAssertGreaterThan(camera.worldUp.y, 0, "camera flipped upside down (\(context))")
+        XCTAssertEqual(camera.eulerAngles.z, 0, accuracy: 1e-3, "camera roll is not zero (\(context))")
     }
 }
