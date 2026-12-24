@@ -96,6 +96,7 @@ final class RaidSandboxEngine {
     func tick(dt: Double, now: TimeInterval) {
         guard ended == false else { return }
         world.tick += 1
+        world.expireAttackFlashes(now: now)
         expireStun(now: now)
         moveSelf(dt: dt)
         moveMobs(dt: dt)
@@ -696,6 +697,10 @@ final class RaidSandboxEngine {
             let last = lastMeleeAt[mob.id] ?? 0
             if now - last < RaidMath.meleeRoundSeconds { continue }
             lastMeleeAt[mob.id] = now
+            world.flashAttacker(mob.id, now: now)
+            var attacking = mob
+            attacking.animState = .attack
+            world.replace(attacking)
             let damage = mob.isBoss ? 18.0 : 6.0
             let hp = max(0, (player.hp ?? 0) - damage)
             player.hp = hp

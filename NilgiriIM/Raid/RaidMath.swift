@@ -46,7 +46,7 @@ enum RaidMath {
     /// Camera-orbit pitch rate at full D-pad deflection, radians per second.
     static let orbitPitchRate = 1.6
     static let defaultOrbitYaw = 0.0
-    /// Default 3rd-person elevation (~64°) so a 163.3 ft hemisphere sits ~150 ft above the floor.
+    /// Default 3rd-person elevation (~64°) so a 107.8 ft hemisphere sits ~100 ft above the floor.
     static let defaultThirdPersonElevation = 1.12
     static let defaultOrbitPitch = defaultThirdPersonElevation
     /// 1st-person looks straight ahead at the horizon.
@@ -61,9 +61,9 @@ enum RaidMath {
     static let firstPersonPitchMax = 0.65
     /// 3rd-person look target and hemisphere centre, feet above the floor.
     static let thirdPersonTargetY = 3.0
-    /// Default hemisphere radius at `zoom = 1`. `R = 163.3 / zoom`.
-    /// `3.0 + 163.3 * sin(1.12) ≈ 150.0 ft` above the floor.
-    static let thirdPersonHemisphereRadius = 163.3
+    /// Default hemisphere radius at `zoom = 1`. `R = 107.8 / zoom`.
+    /// `3.0 + 107.8 * sin(1.12) ≈ 100.0 ft` above the floor.
+    static let thirdPersonHemisphereRadius = 107.8
     static let thirdPersonRadiusMin = 20.0
     static let thirdPersonRadiusMax = 450.0
     static let defaultZoom = 1.0
@@ -413,7 +413,7 @@ enum RaidMath {
         clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
     }
 
-    /// Hemisphere radius. Default `zoom = 1` yields `R = 163.3 ft`.
+    /// Hemisphere radius. Default `zoom = 1` yields `R = 107.8 ft`.
     static func thirdPersonRadius(zoom: Double) -> Double {
         thirdPersonHemisphereRadius / clampZoom(zoom)
     }
