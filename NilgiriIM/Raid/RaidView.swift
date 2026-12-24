@@ -71,9 +71,11 @@ struct RaidView: View {
                         RaidDPad(cameraOrbitActive: raid.cameraOrbitActive) { padX, padY in
                             raid.setPadMove(padX: padX, padY: padY)
                         }
-                        RaidCameraOrbitButton(active: raid.cameraOrbitActive) {
-                            raid.toggleCameraOrbit()
-                        }
+                        RaidCameraOrbitButton(
+                            active: raid.cameraOrbitActive,
+                            onSingleTap: { raid.toggleCameraOrbit() },
+                            onDoubleTap: { raid.resetCamera() }
+                        )
                     }
                     .padding(.leading, 16)
                     .padding(.bottom, 78)
@@ -301,27 +303,42 @@ private struct RaidChromeButtonStyle: ButtonStyle {
 }
 
 /// Compact camera-orbit toggle. Highlighted means the D-pad moves the camera.
+/// Single tap toggles orbit; a second tap within 0.32s resets the camera.
 private struct RaidCameraOrbitButton: View {
     var active: Bool
-    var action: () -> Void
+    var onSingleTap: () -> Void
+    var onDoubleTap: () -> Void
+    @State private var lastTapAt: Date?
 
     var body: some View {
-        Button(action: action) {
-            Image(systemName: "camera.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(active ? Color.black : Color.white)
-                .frame(width: 40, height: 40)
-                .background(active ? Color.yellow : Color.white.opacity(0.16))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(active ? Color.yellow : Color.white.opacity(0.35), lineWidth: active ? 2 : 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(active ? "Lock camera" : "Move camera")
-        .accessibilityAddTraits(active ? .isSelected : [])
-        .accessibilityHint("When highlighted, the D-pad orbits the camera around the player.")
+        Image(systemName: "camera.fill")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(active ? Color.black : Color.white)
+            .frame(width: 40, height: 40)
+            .background(active ? Color.yellow : Color.white.opacity(0.16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(active ? Color.yellow : Color.white.opacity(0.35), lineWidth: active ? 2 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .onTapGesture {
+                let now = Date()
+                if let lastTapAt, now.timeIntervalSince(lastTapAt) <= 0.32 {
+                    onDoubleTap()
+                    self.lastTapAt = nil
+                } else {
+                    onSingleTap()
+                    lastTapAt = now
+                }
+            }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(active ? "Lock camera" : "Move camera")
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .accessibilityHint("Tap to orbit the camera. Double tap to reset the camera behind the player.")
+            .accessibilityAction {
+                onSingleTap()
+            }
     }
 }
 

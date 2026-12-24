@@ -183,13 +183,121 @@ final class RaidMathTests: XCTestCase {
         )
 
         let high = RaidMath.applyCameraOrbit(
-            padX: 0, padY: 1, orbitYaw: 0, orbitPitch: 1.1, dt: 1, firstPerson: false
+            padX: 0, padY: 1, orbitYaw: 0, orbitPitch: 1.4, dt: 1, firstPerson: false
         )
         XCTAssertEqual(high.orbitPitch, RaidMath.thirdPersonPitchMax, accuracy: 1e-9)
         let low = RaidMath.applyCameraOrbit(
-            padX: 0, padY: -1, orbitYaw: 0, orbitPitch: -0.1, dt: 1, firstPerson: false
+            padX: 0, padY: -1, orbitYaw: 0, orbitPitch: 0.2, dt: 1, firstPerson: false
         )
         XCTAssertEqual(low.orbitPitch, RaidMath.thirdPersonPitchMin, accuracy: 1e-9)
+    }
+
+    func testThirdPersonHemisphereDefaultHeightRadiusAndLevelHorizon() {
+        let playerX = 2.0
+        let playerZ = 250.0
+        let targetY = RaidMath.thirdPersonTargetY
+        let radius = RaidMath.thirdPersonRadius(zoom: RaidMath.defaultZoom)
+        XCTAssertEqual(radius, 30, accuracy: 1e-9)
+
+        let defaultPose = RaidMath.thirdPersonCameraPose(
+            playerX: playerX,
+            playerZ: playerZ,
+            playerFacing: 0,
+            orbitYaw: 0,
+            elevation: RaidMath.defaultOrbitPitch,
+            zoom: RaidMath.defaultZoom
+        )
+        XCTAssertGreaterThanOrEqual(defaultPose.y, 29)
+        XCTAssertLessThanOrEqual(defaultPose.y, 31)
+
+        let elevations = [RaidMath.thirdPersonPitchMin, 0.6, RaidMath.defaultOrbitPitch, 1.3, RaidMath.thirdPersonPitchMax]
+        let yaws = [0.0, 0.7, Double.pi / 2, Double.pi, -1.2, 2.4]
+        for elevation in elevations {
+            for orbitYaw in yaws {
+                let pose = RaidMath.thirdPersonCameraPose(
+                    playerX: playerX,
+                    playerZ: playerZ,
+                    playerFacing: 0.4,
+                    orbitYaw: orbitYaw,
+                    elevation: elevation,
+                    zoom: RaidMath.defaultZoom
+                )
+                let dx = pose.x - playerX
+                let dy = pose.y - targetY
+                let dz = pose.z - playerZ
+                let distance = sqrt(dx * dx + dy * dy + dz * dz)
+                XCTAssertEqual(distance, radius, accuracy: 1e-5, "elevation \(elevation) yaw \(orbitYaw)")
+
+                let transform = RaidMath.makeLevelCameraTransform(
+                    from: SIMD3<Float>(Float(pose.x), Float(pose.y), Float(pose.z)),
+                    to: SIMD3<Float>(Float(playerX), Float(targetY), Float(playerZ))
+                )
+                assertLevelCameraTransform(
+                    transform,
+                    context: "hemisphere elevation=\(elevation) yaw=\(orbitYaw)"
+                )
+            }
+        }
+    }
+
+    func testWestWallOcclusionAtStartClearsInsideRoom() {
+        let playerX = 0.0
+        let playerZ = 250.0
+        let behind = RaidMath.thirdPersonCameraPose(
+            playerX: 2,
+            playerZ: playerZ,
+            playerFacing: 0,
+            orbitYaw: 0,
+            elevation: RaidMath.defaultOrbitPitch,
+            zoom: RaidMath.defaultZoom
+        )
+        XCTAssertLessThan(behind.x, 0)
+        XCTAssertTrue(
+            RaidMath.perimeterWallOccludesPlayer(
+                wall: .west,
+                cameraX: behind.x,
+                cameraZ: behind.z,
+                playerX: playerX,
+                playerZ: playerZ
+            )
+        )
+        XCTAssertTrue(
+            RaidMath.perimeterWallOccludesPlayer(
+                wall: .west,
+                cameraX: -4,
+                cameraZ: playerZ,
+                playerX: 2,
+                playerZ: playerZ
+            )
+        )
+        XCTAssertFalse(
+            RaidMath.perimeterWallOccludesPlayer(
+                wall: .west,
+                cameraX: 8,
+                cameraZ: playerZ,
+                playerX: 2,
+                playerZ: playerZ
+            )
+        )
+        XCTAssertFalse(
+            RaidMath.perimeterWallOccludesPlayer(
+                wall: .east,
+                cameraX: behind.x,
+                cameraZ: behind.z,
+                playerX: playerX,
+                playerZ: playerZ
+            )
+        )
+    }
+
+    func testFirstPersonHorizontalFOVClampsAroundDefault() {
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1), 75, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 0.5), 90, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 3), 45, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 0.1), 90, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1.2), 45)
+        XCTAssertLessThanOrEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1.2), 90)
+        XCTAssertEqual(RaidMath.defaultThirdPersonHorizontalFOV, 75, accuracy: 1e-9)
     }
 
     func testCameraRelativeDPadLookingAlongPlusX() {
@@ -345,15 +453,18 @@ final class RaidMathTests: XCTestCase {
             return (position, target)
         }
 
-        let distance: Float = 22
-        let height = max(3, Float(12) + pitch * 10)
-        let positionYaw = yaw + .pi
-        let position = SIMD3<Float>(
-            player.x + cos(positionYaw) * distance,
-            height,
-            player.z + sin(positionYaw) * distance
+        let pose = RaidMath.thirdPersonCameraPose(
+            playerX: Double(player.x),
+            playerZ: Double(player.z),
+            playerFacing: Double(yaw),
+            orbitYaw: 0,
+            elevation: Double(pitch),
+            zoom: RaidMath.defaultZoom
         )
-        return (position, SIMD3<Float>(player.x, 3, player.z))
+        return (
+            SIMD3<Float>(Float(pose.x), Float(pose.y), Float(pose.z)),
+            SIMD3<Float>(player.x, Float(RaidMath.thirdPersonTargetY), player.z)
+        )
     }
 
     /// Horizon is level when roll is zero: world-right stays in the XZ plane,

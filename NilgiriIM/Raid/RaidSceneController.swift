@@ -16,12 +16,17 @@ final class RaidSceneController: NSObject {
     private var mapLength = RaidMath.defaultMapLength
     private var mapWidth = RaidMath.defaultMapWidth
     private var selfId = ""
+    private var westWall: SCNNode?
+    private var eastWall: SCNNode?
+    private var southWall: SCNNode?
+    private var northWall: SCNNode?
 
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
     var orbitYaw: Float = 0
-    var orbitPitch: Float = 0.35
-    var zoom: Float = 1
+    /// 3rd-person elevation in radians. Default `1.12` sits ~30 ft above the floor.
+    var orbitPitch: Float = Float(RaidMath.defaultOrbitPitch)
+    var zoom: Float = Float(RaidMath.defaultZoom)
 
     override init() {
         super.init()
@@ -94,7 +99,8 @@ final class RaidSceneController: NSObject {
         let camera = SCNCamera()
         camera.zNear = 0.1
         camera.zFar = 2000
-        camera.fieldOfView = 60
+        camera.projectionDirection = .horizontal
+        camera.fieldOfView = CGFloat(RaidMath.defaultThirdPersonHorizontalFOV)
         camera.wantsHDR = false
         cameraNode.camera = camera
         cameraNode.name = "camera"
@@ -148,6 +154,10 @@ final class RaidSceneController: NSObject {
         worldRoot.childNode(withName: "floor", recursively: false)?.removeFromParentNode()
         worldRoot.childNode(withName: "walls", recursively: false)?.removeFromParentNode()
         worldRoot.childNode(withName: "grid", recursively: false)?.removeFromParentNode()
+        westWall = nil
+        eastWall = nil
+        southWall = nil
+        northWall = nil
 
         let floor = SCNNode(geometry: SCNPlane(width: CGFloat(length), height: CGFloat(width)))
         floor.name = "floor"
@@ -176,17 +186,56 @@ final class RaidSceneController: NSObject {
         walls.name = "walls"
         let wallHeight = CGFloat(heightCap)
         let thickness: CGFloat = 1
-        walls.addChildNode(wall(width: CGFloat(length) + 2, height: wallHeight, length: thickness, x: Float(length / 2), z: -0.5))
-        walls.addChildNode(wall(width: CGFloat(length) + 2, height: wallHeight, length: thickness, x: Float(length / 2), z: Float(width) + 0.5))
-        walls.addChildNode(wall(width: thickness, height: wallHeight, length: CGFloat(width) + 2, x: -0.5, z: Float(width / 2)))
-        walls.addChildNode(wall(width: thickness, height: wallHeight, length: CGFloat(width) + 2, x: Float(length) + 0.5, z: Float(width / 2)))
+        let south = wall(
+            name: "wall-south",
+            width: CGFloat(length) + 2,
+            height: wallHeight,
+            length: thickness,
+            x: Float(length / 2),
+            z: -0.5
+        )
+        let north = wall(
+            name: "wall-north",
+            width: CGFloat(length) + 2,
+            height: wallHeight,
+            length: thickness,
+            x: Float(length / 2),
+            z: Float(width) + 0.5
+        )
+        let west = wall(
+            name: "wall-west",
+            width: thickness,
+            height: wallHeight,
+            length: CGFloat(width) + 2,
+            x: -0.5,
+            z: Float(width / 2)
+        )
+        let east = wall(
+            name: "wall-east",
+            width: thickness,
+            height: wallHeight,
+            length: CGFloat(width) + 2,
+            x: Float(length) + 0.5,
+            z: Float(width / 2)
+        )
+        southWall = south
+        northWall = north
+        westWall = west
+        eastWall = east
+        walls.addChildNode(south)
+        walls.addChildNode(north)
+        walls.addChildNode(west)
+        walls.addChildNode(east)
         worldRoot.addChildNode(walls)
     }
 
-    private func wall(width: CGFloat, height: CGFloat, length: CGFloat, x: Float, z: Float) -> SCNNode {
+    private func wall(name: String, width: CGFloat, height: CGFloat, length: CGFloat, x: Float, z: Float) -> SCNNode {
         let node = SCNNode(geometry: SCNBox(width: width, height: height, length: length, chamferRadius: 0))
+        node.name = name
         node.geometry?.firstMaterial?.diffuse.contents = UIColor(red: 0.45, green: 0.30, blue: 0.18, alpha: 1)
         node.geometry?.firstMaterial?.transparency = 1
+        node.geometry?.firstMaterial?.transparencyMode = .dualLayer
+        node.opacity = 1
         node.position = SCNVector3(x, Float(height / 2), z)
         return node
     }
@@ -345,9 +394,10 @@ final class RaidSceneController: NSObject {
         let px = Float(player.x)
         let pz = Float(player.z)
         let lookYaw = Float(RaidMath.lockedCameraLookYaw(playerFacing: player.facing, orbitYaw: Double(orbitYaw)))
-        cameraNode.camera?.fieldOfView = CGFloat(cameraMode == .firstPerson ? 70 / zoom : 60)
+        cameraNode.camera?.projectionDirection = .horizontal
 
         if cameraMode == .firstPerson {
+            cameraNode.camera?.fieldOfView = CGFloat(RaidMath.firstPersonHorizontalFOV(zoom: Double(zoom)))
             let eye: Float = 5.2
             let lookDistance: Float = 20
             let pitch = Float(RaidMath.clampOrbitPitch(Double(orbitPitch), firstPerson: true))
@@ -358,20 +408,65 @@ final class RaidSceneController: NSObject {
                 from: SIMD3<Float>(px, eye, pz),
                 to: SIMD3<Float>(lx, ly, lz)
             )
+            updateWallOcclusion(cameraX: Double(px), cameraZ: Double(pz), playerX: player.x, playerZ: player.z, firstPerson: true)
             return
         }
 
-        let distance = Float(22) / max(zoom, 0.35)
-        let pitch = Float(RaidMath.clampOrbitPitch(Double(orbitPitch), firstPerson: false))
-        let height = Float(12) + pitch * 10
-        // `yaw = facing + π + orbitYaw` places the camera behind the player.
-        let yaw = Float(RaidMath.lockedCameraPositionYaw(playerFacing: player.facing, orbitYaw: Double(orbitYaw)))
-        let cx = px + cos(yaw) * distance
-        let cz = pz + sin(yaw) * distance
-        cameraNode.simdTransform = RaidMath.makeLevelCameraTransform(
-            from: SIMD3<Float>(cx, max(3, height), cz),
-            to: SIMD3<Float>(px, 3, pz)
+        cameraNode.camera?.fieldOfView = CGFloat(RaidMath.defaultThirdPersonHorizontalFOV)
+        let pose = RaidMath.thirdPersonCameraPose(
+            playerX: player.x,
+            playerZ: player.z,
+            playerFacing: player.facing,
+            orbitYaw: Double(orbitYaw),
+            elevation: Double(orbitPitch),
+            zoom: Double(zoom)
         )
+        let cx = Float(pose.x)
+        let cy = Float(pose.y)
+        let cz = Float(pose.z)
+        cameraNode.simdTransform = RaidMath.makeLevelCameraTransform(
+            from: SIMD3<Float>(cx, cy, cz),
+            to: SIMD3<Float>(px, Float(RaidMath.thirdPersonTargetY), pz)
+        )
+        updateWallOcclusion(
+            cameraX: pose.x,
+            cameraZ: pose.z,
+            playerX: player.x,
+            playerZ: player.z,
+            firstPerson: false
+        )
+    }
+
+    private func updateWallOcclusion(
+        cameraX: Double,
+        cameraZ: Double,
+        playerX: Double,
+        playerZ: Double,
+        firstPerson: Bool
+    ) {
+        let walls: [(RaidPerimeterWall, SCNNode?)] = [
+            (.west, westWall),
+            (.east, eastWall),
+            (.south, southWall),
+            (.north, northWall)
+        ]
+        for (wall, node) in walls {
+            guard let node else { continue }
+            if firstPerson {
+                node.opacity = 1
+                continue
+            }
+            let occludes = RaidMath.perimeterWallOccludesPlayer(
+                wall: wall,
+                cameraX: cameraX,
+                cameraZ: cameraZ,
+                playerX: playerX,
+                playerZ: playerZ,
+                mapLength: mapLength,
+                mapWidth: mapWidth
+            )
+            node.opacity = occludes ? CGFloat(RaidMath.occludingWallOpacity) : 1
+        }
     }
 }
 

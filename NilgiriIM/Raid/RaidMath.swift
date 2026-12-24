@@ -1,6 +1,14 @@
 import Foundation
 import simd
 
+/// Perimeter walls of the raid room. Used to fade a wall that sits between camera and player.
+enum RaidPerimeterWall: String, CaseIterable {
+    case west
+    case east
+    case south
+    case north
+}
+
 /// Phase 1 raid constants and 2D floor-plane math from `DESIGN.md` and `PROTOCOL.md`.
 /// Distances are feet. Angles are radians (`0` faces `+x`, `π/2` faces `+z`).
 enum RaidMath {
@@ -38,11 +46,28 @@ enum RaidMath {
     /// Camera-orbit pitch rate at full D-pad deflection, radians per second.
     static let orbitPitchRate = 1.6
     static let defaultOrbitYaw = 0.0
-    static let defaultOrbitPitch = 0.35
-    static let thirdPersonPitchMin = -0.15
-    static let thirdPersonPitchMax = 1.15
+    /// Default 3rd-person elevation (~64°) so a 30 ft hemisphere sits ~30 ft above the floor.
+    static let defaultOrbitPitch = 1.12
+    /// ~8° behind-the-shoulder up to ~85° near top-down. Stay off the 90° pole.
+    static let thirdPersonPitchMin = 0.14
+    static let thirdPersonPitchMax = 1.48
     static let firstPersonPitchMin = -0.65
     static let firstPersonPitchMax = 0.65
+    /// 3rd-person look target and hemisphere centre, feet above the floor.
+    static let thirdPersonTargetY = 3.0
+    /// Default hemisphere radius at `zoom = 1`. `R = 30 / zoom`.
+    static let thirdPersonHemisphereRadius = 30.0
+    static let thirdPersonRadiusMin = 10.0
+    static let thirdPersonRadiusMax = 65.0
+    static let defaultZoom = 1.0
+    static let minCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMax
+    static let maxCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMin
+    static let wallOcclusionMargin = 0.5
+    static let occludingWallOpacity = 0.25
+    static let defaultFirstPersonHorizontalFOV = 75.0
+    static let firstPersonHorizontalFOVMin = 45.0
+    static let firstPersonHorizontalFOVMax = 90.0
+    static let defaultThirdPersonHorizontalFOV = 75.0
 
     static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
         Swift.min(Swift.max(value, lo), hi)
@@ -323,6 +348,68 @@ enum RaidMath {
     ) -> (x: Double, z: Double) {
         let yaw = lockedCameraPositionYaw(playerFacing: playerFacing, orbitYaw: orbitYaw)
         return (cos(yaw) * distance, sin(yaw) * distance)
+    }
+
+    static func clampZoom(_ zoom: Double) -> Double {
+        clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
+    }
+
+    /// Hemisphere radius. Default `zoom = 1` yields `R = 30 ft`.
+    static func thirdPersonRadius(zoom: Double) -> Double {
+        thirdPersonHemisphereRadius / clampZoom(zoom)
+    }
+
+    /// Camera pose on the hemisphere centred at `(playerX, thirdPersonTargetY, playerZ)`.
+    static func thirdPersonCameraPose(
+        playerX: Double,
+        playerZ: Double,
+        playerFacing: Double,
+        orbitYaw: Double,
+        elevation: Double,
+        zoom: Double
+    ) -> (x: Double, y: Double, z: Double) {
+        let radius = thirdPersonRadius(zoom: zoom)
+        let elevation = clampOrbitPitch(elevation, firstPerson: false)
+        let horizontal = radius * cos(elevation)
+        let y = thirdPersonTargetY + radius * sin(elevation)
+        let yaw = lockedCameraPositionYaw(playerFacing: playerFacing, orbitYaw: orbitYaw)
+        return (
+            playerX + cos(yaw) * horizontal,
+            y,
+            playerZ + sin(yaw) * horizontal
+        )
+    }
+
+    /// True when the camera-to-player segment crosses this perimeter wall plane.
+    static func perimeterWallOccludesPlayer(
+        wall: RaidPerimeterWall,
+        cameraX: Double,
+        cameraZ: Double,
+        playerX: Double,
+        playerZ: Double,
+        mapLength: Double = defaultMapLength,
+        mapWidth: Double = defaultMapWidth,
+        margin: Double = wallOcclusionMargin
+    ) -> Bool {
+        switch wall {
+        case .west:
+            return cameraX < margin && playerX >= 0
+        case .east:
+            return cameraX > mapLength - margin && playerX <= mapLength
+        case .south:
+            return cameraZ < margin && playerZ >= 0
+        case .north:
+            return cameraZ > mapWidth - margin && playerZ <= mapWidth
+        }
+    }
+
+    /// 1st-person horizontal FOV. Default zoom yields a natural 75°.
+    static func firstPersonHorizontalFOV(zoom: Double) -> Double {
+        clamp(
+            defaultFirstPersonHorizontalFOV / max(zoom, 1e-6),
+            min: firstPersonHorizontalFOVMin,
+            max: firstPersonHorizontalFOVMax
+        )
     }
 
     static func clampOrbitPitch(_ pitch: Double, firstPerson: Bool) -> Double {
