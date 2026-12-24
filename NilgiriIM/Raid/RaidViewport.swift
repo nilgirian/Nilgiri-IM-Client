@@ -48,6 +48,7 @@ struct RaidViewport: UIViewRepresentable {
         view.pointOfView = context.coordinator.controller.cameraNode
     }
 
+    @MainActor
     final class Coordinator: NSObject {
         var session: RaidSession
         let controller = RaidSceneController()
@@ -59,6 +60,7 @@ struct RaidViewport: UIViewRepresentable {
             self.session = session
         }
 
+        @MainActor
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
             guard let view else { return }
             let point = gesture.location(in: view)
@@ -74,6 +76,7 @@ struct RaidViewport: UIViewRepresentable {
             }
         }
 
+        @MainActor
         @objc func panned(_ gesture: UIPanGestureRecognizer) {
             let translation = gesture.translation(in: view)
             if gesture.state == .began {
@@ -87,6 +90,7 @@ struct RaidViewport: UIViewRepresentable {
             controller.apply(world: session.world)
         }
 
+        @MainActor
         @objc func pinched(_ gesture: UIPinchGestureRecognizer) {
             if gesture.state == .began {
                 pinchStart = controller.zoom

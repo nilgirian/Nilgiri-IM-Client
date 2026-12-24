@@ -143,38 +143,62 @@ enum RaidMath {
         width: Double
     ) -> (x: Double, z: Double) {
         let bounds = boxBounds(x: boxX, z: boxZ, halfExtent: halfExtent)
-        var x = px
-        var z = pz
-        let closestX = clamp(x, min: bounds.minX, max: bounds.maxX)
-        let closestZ = clamp(z, min: bounds.minZ, max: bounds.maxZ)
-        let dx = x - closestX
-        let dz = z - closestZ
+        let closestX = clamp(px, min: bounds.minX, max: bounds.maxX)
+        let closestZ = clamp(pz, min: bounds.minZ, max: bounds.maxZ)
+        let dx = px - closestX
+        let dz = pz - closestZ
         let dist = hypot(dx, dz)
         if dist >= radius {
-            return clampSpawn(x: x, z: z, radius: radius, length: length, width: width)
+            return clampSpawn(x: px, z: pz, radius: radius, length: length, width: width)
         }
+
         if dist > 1e-9 {
             let push = (radius - dist) / dist
-            x += dx * push
-            z += dz * push
-        } else {
-            // Centre is inside the box: exit through the nearest face.
-            let left = x - bounds.minX
-            let right = bounds.maxX - x
-            let bottom = z - bounds.minZ
-            let top = bounds.maxZ - z
-            let nearest = min(left, right, bottom, top)
-            if nearest == left {
-                x = bounds.minX - radius
-            } else if nearest == right {
-                x = bounds.maxX + radius
-            } else if nearest == bottom {
-                z = bounds.minZ - radius
-            } else {
-                z = bounds.maxZ + radius
+            let pushed = clampSpawn(
+                x: px + dx * push,
+                z: pz + dz * push,
+                radius: radius,
+                length: length,
+                width: width
+            )
+            if circleOverlapsBox(
+                px: pushed.x, pz: pushed.z, radius: radius,
+                boxX: boxX, boxZ: boxZ, halfExtent: halfExtent
+            ) == false {
+                return pushed
             }
         }
-        return clampSpawn(x: x, z: z, radius: radius, length: length, width: width)
+
+        // Centre is inside the box, or map clamping put the circle back into it.
+        // Exit through a face whose in-map result no longer overlaps.
+        let exits = [
+            (x: bounds.minX - radius, z: pz),
+            (x: bounds.maxX + radius, z: pz),
+            (x: px, z: bounds.minZ - radius),
+            (x: px, z: bounds.maxZ + radius)
+        ]
+        var best: (x: Double, z: Double)?
+        var bestDistance = Double.infinity
+        for exit in exits {
+            let clamped = clampSpawn(
+                x: exit.x, z: exit.z, radius: radius, length: length, width: width
+            )
+            if circleOverlapsBox(
+                px: clamped.x, pz: clamped.z, radius: radius,
+                boxX: boxX, boxZ: boxZ, halfExtent: halfExtent
+            ) {
+                continue
+            }
+            let moved = distance(x1: px, z1: pz, x2: clamped.x, z2: clamped.z)
+            if moved < bestDistance {
+                bestDistance = moved
+                best = clamped
+            }
+        }
+        if let best {
+            return best
+        }
+        return clampSpawn(x: px, z: pz, radius: radius, length: length, width: width)
     }
 
     /// Keep a mover inside the map after applying a displacement.
