@@ -60,6 +60,16 @@ struct RaidEntity: Equatable, Identifiable {
     var isBoss: Bool { flags.contains(RaidFlag.boss) }
     var isInitiator: Bool { flags.contains(RaidFlag.initiator) }
     var isBox: Bool { kind == .item || kind == .obstacle || kind == .corpse }
+    /// `2×2 ft` items and fixtures. Corpses lie on the floor and do not block walking.
+    var isSolidBox: Bool { kind == .item || kind == .obstacle }
+    /// Live players and mobs occupy a solid cylinder of `radius`. Dead bodies do not.
+    var isSolidCharacter: Bool {
+        (kind == .player || kind == .mob) && isDead == false && kind != .corpse
+    }
+    var isFallen: Bool { isDead || kind == .corpse }
+    var isPlayerCorpse: Bool {
+        kind == .corpse && (id.hasPrefix("corpse-player") || modelId.contains("player"))
+    }
     var movementLocked: Bool { isPetrified || isDead || isStunned }
 
     func withFlag(_ flag: String, enabled: Bool) -> RaidEntity {
@@ -146,7 +156,7 @@ struct RaidWorld: Equatable {
 
     var losBlockers: [(x: Double, z: Double, halfExtent: Double)] {
         entities.compactMap { entity in
-            guard entity.isBox else { return nil }
+            guard entity.isSolidBox else { return nil }
             return (entity.x, entity.z, entity.radius)
         }
     }

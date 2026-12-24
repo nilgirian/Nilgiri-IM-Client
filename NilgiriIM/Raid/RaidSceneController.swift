@@ -519,6 +519,7 @@ final class RaidSceneController: NSObject {
         root.addChildNode(label)
         appliedLabelKeys[entity.id] = labelCacheKey(text: entity.label, flashing: false)
         applyGeometry(body: body, entity: entity)
+        applyBodyPose(body: body, entity: entity)
         return root
     }
 
@@ -528,6 +529,7 @@ final class RaidSceneController: NSObject {
         node.eulerAngles.y = Float(RaidMath.sceneKitYaw(facing: entity.facing))
         if let body = node.childNode(withName: "body", recursively: false) {
             applyGeometry(body: body, entity: entity)
+            applyBodyPose(body: body, entity: entity)
             tint(body: body, entity: entity)
         }
         if let label = node.childNode(withName: "label", recursively: false) {
@@ -537,7 +539,12 @@ final class RaidSceneController: NSObject {
                 appliedLabelKeys[entity.id] = key
             }
             // Plane pivot is the centre, so lift by half the 2× height plus clearance.
-            let labelY = Float(entity.height) + Self.labelClearance + Float(Self.labelWorldHeight / 2)
+            let labelY: Float
+            if entity.isFallen {
+                labelY = Float(entity.radius * 2) + Self.labelClearance + Float(Self.labelWorldHeight / 2)
+            } else {
+                labelY = Float(entity.height) + Self.labelClearance + Float(Self.labelWorldHeight / 2)
+            }
             label.position = SCNVector3(0, labelY, 0)
         }
         if entity.kind == .player, cameraMode == .firstPerson, entity.id == selfId {
@@ -550,20 +557,25 @@ final class RaidSceneController: NSObject {
     }
 
     private func applyGeometry(body: SCNNode, entity: RaidEntity) {
-        let key = "\(entity.kind.rawValue):\(entity.radius):\(entity.height)"
+        let shape: String
+        if entity.kind == .player || entity.isPlayerCorpse {
+            shape = "cylinder"
+        } else if entity.kind == .mob || entity.kind == .corpse {
+            shape = "cone"
+        } else {
+            shape = "box"
+        }
+        let key = "\(shape):\(entity.radius):\(entity.height)"
         if bodyKeys[entity.id] == key, body.geometry != nil {
-            body.position = SCNVector3(0, Float(entity.height / 2), 0)
             return
         }
         bodyKeys[entity.id] = key
-        switch entity.kind {
-        case .player:
+        switch shape {
+        case "cylinder":
             body.geometry = makeQuarteredCylinder(radius: Float(entity.radius), height: Float(entity.height))
-            body.position = SCNVector3(0, Float(entity.height / 2), 0)
-        case .mob:
+        case "cone":
             body.geometry = makeQuarteredCone(radius: Float(entity.radius), height: Float(entity.height))
-            body.position = SCNVector3(0, Float(entity.height / 2), 0)
-        case .item, .obstacle, .corpse:
+        default:
             let box = SCNBox(
                 width: CGFloat(entity.radius * 2),
                 height: CGFloat(entity.height),
@@ -571,6 +583,16 @@ final class RaidSceneController: NSObject {
                 chamferRadius: 0.05
             )
             body.geometry = box
+        }
+    }
+
+    /// Live bodies stand upright. Dead players and corpses lie on their side on the floor.
+    private func applyBodyPose(body: SCNNode, entity: RaidEntity) {
+        if entity.isFallen && (entity.kind == .player || entity.kind == .mob || entity.kind == .corpse) {
+            body.eulerAngles = SCNVector3(0, 0, Float.pi / 2)
+            body.position = SCNVector3(0, Float(entity.radius), 0)
+        } else {
+            body.eulerAngles = SCNVector3Zero
             body.position = SCNVector3(0, Float(entity.height / 2), 0)
         }
     }
@@ -681,7 +703,7 @@ final class RaidSceneController: NSObject {
         if let cached = labelImageCache[key] {
             return cached
         }
-        let font = UIFont.systemFont(ofSize: 72, weight: .bold)
+        let font = UIFont(name: "Arial-BoldMT", size: 72) ?? UIFont.systemFont(ofSize: 72, weight: .heavy)
         let fill = flashing
             ? UIColor(red: 1.0, green: 0.48, blue: 0.48, alpha: 1)
             : UIColor.white
@@ -689,11 +711,11 @@ final class RaidSceneController: NSObject {
             .font: font,
             .foregroundColor: fill,
             .strokeColor: UIColor.black,
-            .strokeWidth: -8.0
+            .strokeWidth: -10.0
         ]
         let attributed = NSAttributedString(string: text.isEmpty ? " " : text, attributes: attributes)
         let textSize = attributed.size()
-        let padding: CGFloat = 12
+        let padding: CGFloat = 18
         let size = CGSize(
             width: max(1, ceil(textSize.width + padding * 2)),
             height: max(1, ceil(textSize.height + padding * 2))

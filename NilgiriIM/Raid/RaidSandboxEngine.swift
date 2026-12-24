@@ -623,14 +623,12 @@ final class RaidSandboxEngine {
             world.replace(player)
             return
         }
-        var next = RaidMath.moveWithBounds(
+        let next = resolveMovement(
+            moverId: player.id,
             x: player.x, z: player.z,
             dx: stepX, dz: stepZ,
-            radius: player.radius,
-            length: world.map.length,
-            width: world.map.width
+            radius: player.radius
         )
-        next = collideBoxes(x: next.x, z: next.z, radius: player.radius)
         player.x = next.x
         player.z = next.z
         player.animState = .walk
@@ -667,14 +665,12 @@ final class RaidSandboxEngine {
             let step = RaidMath.mobWalkSpeed * dt
             let ux = (player.x - mob.x) / max(dist, 1e-6)
             let uz = (player.z - mob.z) / max(dist, 1e-6)
-            var moved = RaidMath.moveWithBounds(
+            let moved = resolveMovement(
+                moverId: mob.id,
                 x: mob.x, z: mob.z,
                 dx: ux * step, dz: uz * step,
-                radius: mob.radius,
-                length: world.map.length,
-                width: world.map.width
+                radius: mob.radius
             )
-            moved = collideBoxes(x: moved.x, z: moved.z, radius: mob.radius)
             nextMob.x = moved.x
             nextMob.z = moved.z
             nextMob.facing = RaidMath.facing(dx: ux, dz: uz)
@@ -729,21 +725,29 @@ final class RaidSandboxEngine {
         }
     }
 
-    private func collideBoxes(x: Double, z: Double, radius: Double) -> (x: Double, z: Double) {
-        var px = x
-        var pz = z
-        for _ in 0..<3 {
-            for entity in world.entities where entity.isBox {
-                let resolved = RaidMath.resolveCircleBox(
-                    px: px, pz: pz, radius: radius,
-                    boxX: entity.x, boxZ: entity.z, halfExtent: entity.radius,
-                    length: world.map.length, width: world.map.width
-                )
-                px = resolved.x
-                pz = resolved.z
+    /// Solid items/fixtures plus live players and mobs. Corpses and dead bodies stay walkable.
+    private func resolveMovement(
+        moverId: String,
+        x: Double,
+        z: Double,
+        dx: Double,
+        dz: Double,
+        radius: Double
+    ) -> (x: Double, z: Double) {
+        var boxes: [(x: Double, z: Double, halfExtent: Double)] = []
+        var circles: [(x: Double, z: Double, radius: Double)] = []
+        for entity in world.entities where entity.id != moverId {
+            if entity.isSolidBox {
+                boxes.append((entity.x, entity.z, entity.radius))
+            } else if entity.isSolidCharacter {
+                circles.append((entity.x, entity.z, entity.radius))
             }
         }
-        return (px, pz)
+        return RaidMath.resolveMovement(
+            x: x, z: z, dx: dx, dz: dz, radius: radius,
+            boxes: boxes, circles: circles,
+            length: world.map.length, width: world.map.width
+        )
     }
 
     private func killMob(_ mob: inout RaidEntity) {
@@ -756,9 +760,9 @@ final class RaidSandboxEngine {
             y: 0,
             z: mob.z,
             facing: mob.facing,
-            radius: RaidMath.corpseHalfExtent,
-            height: RaidMath.corpseHeight,
-            modelId: "corpse",
+            radius: mob.radius,
+            height: mob.height,
+            modelId: mob.modelId,
             animState: .death,
             flags: [],
             vnum: mob.vnum
@@ -787,7 +791,7 @@ final class RaidSandboxEngine {
     }
 
     private func inReach(_ player: RaidEntity, _ entity: RaidEntity) -> Bool {
-        if entity.isBox {
+        if entity.isSolidBox {
             return RaidMath.circleInMeleeReachOfBox(
                 px: player.x, pz: player.z, playerRadius: player.radius,
                 boxX: entity.x, boxZ: entity.z, halfExtent: entity.radius

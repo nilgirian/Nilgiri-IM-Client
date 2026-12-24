@@ -77,6 +77,54 @@ final class RaidMathTests: XCTestCase {
         )
     }
 
+    func testCirclePushedOutOfCircle() {
+        let resolved = RaidMath.resolveCircleCircle(
+            px: 21, pz: 20, radius: 2,
+            otherX: 20, otherZ: 20, otherRadius: 3,
+            length: 1000, width: 500
+        )
+        let dist = RaidMath.distance(x1: resolved.x, z1: resolved.z, x2: 20, z2: 20)
+        XCTAssertGreaterThanOrEqual(dist, 5 - 1e-9)
+    }
+
+    func testResolveMovementStopsAtSolidCircleAndBox() {
+        let intoMob = RaidMath.resolveMovement(
+            x: 10, z: 20, dx: 4, dz: 0, radius: 2,
+            boxes: [],
+            circles: [(x: 16, z: 20, radius: 3)],
+            length: 1000, width: 500
+        )
+        XCTAssertGreaterThanOrEqual(
+            RaidMath.distance(x1: intoMob.x, z1: intoMob.z, x2: 16, z2: 20),
+            5 - 1e-9
+        )
+        XCTAssertTrue(
+            RaidMath.circlesInMeleeReach(
+                x1: intoMob.x, z1: intoMob.z, r1: 2,
+                x2: 16, z2: 20, r2: 3
+            )
+        )
+
+        let intoItem = RaidMath.resolveMovement(
+            x: 10, z: 20, dx: 4, dz: 0, radius: 2,
+            boxes: [(x: 14, z: 20, halfExtent: 1)],
+            circles: [],
+            length: 1000, width: 500
+        )
+        XCTAssertFalse(
+            RaidMath.circleOverlapsBox(
+                px: intoItem.x, pz: intoItem.z, radius: 2,
+                boxX: 14, boxZ: 20, halfExtent: 1
+            )
+        )
+        XCTAssertTrue(
+            RaidMath.circleInMeleeReachOfBox(
+                px: intoItem.x, pz: intoItem.z, playerRadius: 2,
+                boxX: 14, boxZ: 20, halfExtent: 1
+            )
+        )
+    }
+
     func testStartTouchUsesPlayerRadius() {
         XCTAssertTrue(
             RaidMath.radiusTouchesStart(px: 2, pz: 250, radius: 2, startX: 0, startZ: 250)
@@ -676,6 +724,233 @@ final class RaidMathTests: XCTestCase {
         XCTAssertFalse(engine.world.isAttackFlashing(mobId, now: attackNow + 0.25))
     }
 
+    func testSandboxPlayerCannotWalkThroughFidoOrBoss() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        engine.setFacing(0)
+        engine.setMove(dx: 1, dz: 0)
+
+        var now: TimeInterval = 1
+        var closestFido = Double.infinity
+        for _ in 0..<800 {
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            guard let player = engine.world.selfPlayer, player.isDead == false else {
+                break
+            }
+            if let fido = engine.world.entity(id: "mob-3062") {
+                let dist = RaidMath.distance(x1: player.x, z1: player.z, x2: fido.x, z2: fido.z)
+                closestFido = min(closestFido, dist)
+                XCTAssertGreaterThanOrEqual(
+                    dist,
+                    player.radius + fido.radius - 1e-6,
+                    "player clipped through fido"
+                )
+                XCTAssertLessThanOrEqual(player.x, fido.x + 1e-6, "player walked through fido")
+            }
+        }
+
+        let player = engine.world.selfPlayer
+        let fido = engine.world.entity(id: "mob-3062")
+        XCTAssertNotNil(player)
+        XCTAssertNotNil(fido)
+        XCTAssertGreaterThanOrEqual(closestFido, (player?.radius ?? 0) + (fido?.radius ?? 0) - 1e-6)
+        XCTAssertLessThanOrEqual(
+            closestFido - (player?.radius ?? 0) - (fido?.radius ?? 0),
+            RaidMath.meleeReach + 0.05,
+            "player should be able to stand against fido"
+        )
+        XCTAssertTrue(
+            RaidMath.circlesInMeleeReach(
+                x1: player?.x ?? 0, z1: player?.z ?? 0, r1: player?.radius ?? 0,
+                x2: fido?.x ?? 0, z2: fido?.z ?? 0, r2: fido?.radius ?? 0
+            )
+        )
+
+        engine.setTarget("mob-3062")
+        engine.setFacing(RaidMath.facing(dx: (fido?.x ?? 0) - (player?.x ?? 0), dz: (fido?.z ?? 0) - (player?.z ?? 0)))
+        engine.hotButton("attack")
+        XCTAssertTrue(engine.log.contains { $0.contains("You hit fido") }, "melee should work while standing against fido")
+    }
+
+    func testSandboxPlayerCannotWalkThroughCoin() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        guard let coin = engine.world.entity(id: "item-21") else {
+            return XCTFail("missing coin")
+        }
+
+        var now: TimeInterval = 1
+        var closestSurface = Double.infinity
+        for _ in 0..<1_200 {
+            guard let player = engine.world.selfPlayer else {
+                return XCTFail("missing player")
+            }
+            walk(engine, towardX: coin.x, towardZ: coin.z, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            guard let moved = engine.world.selfPlayer else {
+                return XCTFail("missing player")
+            }
+            XCTAssertFalse(
+                RaidMath.circleOverlapsBox(
+                    px: moved.x, pz: moved.z, radius: moved.radius,
+                    boxX: coin.x, boxZ: coin.z, halfExtent: coin.radius
+                ),
+                "player walked through the coin"
+            )
+            closestSurface = min(
+                closestSurface,
+                RaidMath.circleToBoxSurfaceDistance(
+                    px: moved.x, pz: moved.z, playerRadius: moved.radius,
+                    boxX: coin.x, boxZ: coin.z, halfExtent: coin.radius
+                )
+            )
+        }
+
+        XCTAssertGreaterThanOrEqual(closestSurface, -1e-6)
+        XCTAssertLessThanOrEqual(closestSurface, 0.35, "player should stop against the coin")
+        let player = engine.world.selfPlayer
+        XCTAssertTrue(
+            RaidMath.circleInMeleeReachOfBox(
+                px: player?.x ?? 0, pz: player?.z ?? 0, playerRadius: player?.radius ?? 0,
+                boxX: coin.x, boxZ: coin.z, halfExtent: coin.radius
+            )
+        )
+        engine.setFacing(
+            RaidMath.facing(dx: coin.x - (player?.x ?? 0), dz: coin.z - (player?.z ?? 0))
+        )
+        engine.hotButton("loot")
+        XCTAssertTrue(engine.log.contains { $0.contains("You pick up coin") }, "loot reach should work against the coin")
+    }
+
+    func testSandboxMobsChasingPlayerDoNotOverlap() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        var now: TimeInterval = 1
+
+        // Skirt south of fido so both fido and the spider can chase.
+        for _ in 0..<500 {
+            walk(engine, towardX: 500, towardZ: 180, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            assertLiveCharactersSeparated(engine)
+        }
+        for _ in 0..<500 {
+            walk(engine, towardX: 930, towardZ: 250, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            assertLiveCharactersSeparated(engine)
+        }
+        engine.setMove(dx: 0, dz: 0)
+        for _ in 0..<400 {
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            assertLiveCharactersSeparated(engine)
+        }
+
+        let fido = engine.world.entity(id: "mob-3062")
+        let boss = engine.world.entity(id: "mob-16004")
+        XCTAssertEqual(fido?.animState == .idle || fido?.animState == .walk || fido?.animState == .attack, true)
+        XCTAssertNotNil(boss)
+    }
+
+    func testSandboxWalkOverDeadMobCorpseIsNotBlocked() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        var now: TimeInterval = 1
+        engine.setFacing(0)
+        engine.setMove(dx: 1, dz: 0)
+        for _ in 0..<2_000 {
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            guard let player = engine.world.selfPlayer, let fido = engine.world.entity(id: "mob-3062") else {
+                break
+            }
+            if RaidMath.circlesInMeleeReach(
+                x1: player.x, z1: player.z, r1: player.radius,
+                x2: fido.x, z2: fido.z, r2: fido.radius
+            ) {
+                break
+            }
+        }
+
+        engine.setTarget("mob-3062")
+        for _ in 0..<8 {
+            guard let player = engine.world.selfPlayer, let fido = engine.world.entity(id: "mob-3062") else { break }
+            engine.setFacing(RaidMath.facing(dx: fido.x - player.x, dz: fido.z - player.z))
+            engine.setMove(dx: 0, dz: 0)
+            engine.hotButton("attack")
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+        }
+
+        XCTAssertNil(engine.world.entity(id: "mob-3062"), "fido should be dead")
+        guard let corpse = engine.world.entities.first(where: { $0.kind == .corpse }) else {
+            return XCTFail("missing fido corpse")
+        }
+        XCTAssertEqual(corpse.radius, 3, accuracy: 1e-9)
+        XCTAssertEqual(corpse.height, 5, accuracy: 1e-9)
+
+        let startX = engine.world.selfPlayer?.x ?? 0
+        for _ in 0..<80 {
+            walk(engine, towardX: corpse.x + 12, towardZ: corpse.z, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+        }
+        let player = engine.world.selfPlayer
+        XCTAssertGreaterThan(player?.x ?? 0, startX + 4, "player should keep walking after the kill")
+        XCTAssertGreaterThan(
+            player?.x ?? 0,
+            corpse.x,
+            "player should be able to walk over the corpse"
+        )
+    }
+
+    func testSandboxPlayerCanStandAgainstFountainAndDrink() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        guard let fountain = engine.world.entity(id: "item-3033") else {
+            return XCTFail("missing fountain")
+        }
+        var now: TimeInterval = 1
+        // Stay north of fido so the walk to the fountain is not blocked by a chase.
+        for _ in 0..<200 {
+            walk(engine, towardX: 2, towardZ: 420, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+        }
+        for _ in 0..<800 {
+            walk(engine, towardX: fountain.x, towardZ: 420, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            assertLiveCharactersSeparated(engine)
+        }
+        for _ in 0..<200 {
+            walk(engine, towardX: fountain.x, towardZ: fountain.z, facing: true)
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            assertLiveCharactersSeparated(engine)
+            guard let player = engine.world.selfPlayer else { break }
+            XCTAssertFalse(
+                RaidMath.circleOverlapsBox(
+                    px: player.x, pz: player.z, radius: player.radius,
+                    boxX: fountain.x, boxZ: fountain.z, halfExtent: fountain.radius
+                )
+            )
+        }
+        let player = engine.world.selfPlayer
+        XCTAssertTrue(
+            RaidMath.circleInMeleeReachOfBox(
+                px: player?.x ?? 0, pz: player?.z ?? 0, playerRadius: player?.radius ?? 0,
+                boxX: fountain.x, boxZ: fountain.z, halfExtent: fountain.radius
+            )
+        )
+        engine.setFacing(
+            RaidMath.facing(
+                dx: fountain.x - (player?.x ?? 0),
+                dz: fountain.z - (player?.z ?? 0)
+            )
+        )
+        engine.command("drink")
+        XCTAssertTrue(engine.log.contains { $0.contains("You drink fountain") })
+    }
+
     func testSandboxStrafeMovesWithoutChangingFacing() {
         let engine = RaidSandboxEngine(playerName: "Nilgirian")
         let start = engine.world.selfPlayer
@@ -689,6 +964,52 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(moved?.facing ?? -1, 0, accuracy: 1e-9)
         XCTAssertEqual(moved?.x ?? -1, start?.x ?? 0, accuracy: 1e-6)
         XCTAssertGreaterThan(moved?.z ?? 0, startZ)
+    }
+
+    private func walk(_ engine: RaidSandboxEngine, towardX: Double, towardZ: Double, facing: Bool) {
+        guard let player = engine.world.selfPlayer else { return }
+        let dx = towardX - player.x
+        let dz = towardZ - player.z
+        let length = hypot(dx, dz)
+        if length < 1e-6 {
+            engine.setMove(dx: 0, dz: 0)
+            return
+        }
+        if facing {
+            engine.setFacing(RaidMath.facing(dx: dx, dz: dz))
+        }
+        engine.setMove(dx: dx / length, dz: dz / length)
+    }
+
+    private func assertLiveCharactersSeparated(_ engine: RaidSandboxEngine, file: StaticString = #filePath, line: UInt = #line) {
+        let live = engine.world.entities.filter(\.isSolidCharacter)
+        for i in 0..<live.count {
+            for j in (i + 1)..<live.count {
+                let a = live[i]
+                let b = live[j]
+                let dist = RaidMath.distance(x1: a.x, z1: a.z, x2: b.x, z2: b.z)
+                XCTAssertGreaterThanOrEqual(
+                    dist,
+                    a.radius + b.radius - 1e-6,
+                    "\(a.label) overlapped \(b.label)",
+                    file: file,
+                    line: line
+                )
+            }
+        }
+        if let player = engine.world.selfPlayer {
+            for item in engine.world.entities where item.isSolidBox {
+                XCTAssertFalse(
+                    RaidMath.circleOverlapsBox(
+                        px: player.x, pz: player.z, radius: player.radius,
+                        boxX: item.x, boxZ: item.z, halfExtent: item.radius
+                    ),
+                    "player overlapped \(item.label)",
+                    file: file,
+                    line: line
+                )
+            }
+        }
     }
 
     /// Floor `SCNPlane` maps `S` to `mapLength` and `T` to `mapWidth`.
