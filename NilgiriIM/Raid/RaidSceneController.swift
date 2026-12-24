@@ -670,7 +670,7 @@ final class RaidSceneController: NSObject {
         flashing ? "flash:\(text)" : text
     }
 
-    /// Billboarded plane sized to the cached high-DPI outlined label image.
+    /// Billboarded plane sized to the cached high-DPI label image.
     private func applyLabel(_ node: SCNNode, text: String, flashing: Bool) {
         let image = cachedLabelImage(text, flashing: flashing)
         let aspect = image.size.width / max(image.size.height, 1)
@@ -697,28 +697,33 @@ final class RaidSceneController: NSObject {
         node.renderingOrder = 10
     }
 
-    /// Bold outlined text: white by default, light-red while the attacker flash is active.
+    /// Bold system text with a crisp drop shadow: white by default, light-red while the attacker flash is active.
+    /// `6 pt` down-right in the `72 pt` bitmap is about `2` screen pixels on the `4.4 ft` plane from the 100 ft camera.
     private func cachedLabelImage(_ text: String, flashing: Bool) -> UIImage {
         let key = labelCacheKey(text: text, flashing: flashing)
         if let cached = labelImageCache[key] {
             return cached
         }
-        let font = UIFont(name: "Arial-BoldMT", size: 72) ?? UIFont.systemFont(ofSize: 72, weight: .heavy)
+        let font = UIFont.systemFont(ofSize: 72, weight: .bold)
         let fill = flashing
             ? UIColor(red: 1.0, green: 0.48, blue: 0.48, alpha: 1)
             : UIColor.white
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black
+        shadow.shadowBlurRadius = 0
+        shadow.shadowOffset = CGSize(width: 6, height: 6)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: fill,
-            .strokeColor: UIColor.black,
-            .strokeWidth: -10.0
+            .shadow: shadow
         ]
         let attributed = NSAttributedString(string: text.isEmpty ? " " : text, attributes: attributes)
         let textSize = attributed.size()
-        let padding: CGFloat = 18
+        let padding: CGFloat = 12
+        // Extra room on the right and bottom so the 6 pt shadow never clips.
         let size = CGSize(
-            width: max(1, ceil(textSize.width + padding * 2)),
-            height: max(1, ceil(textSize.height + padding * 2))
+            width: max(1, ceil(textSize.width + padding * 2 + shadow.shadowOffset.width)),
+            height: max(1, ceil(textSize.height + padding * 2 + shadow.shadowOffset.height))
         )
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3
