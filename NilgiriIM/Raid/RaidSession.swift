@@ -23,6 +23,8 @@ final class RaidSession: ObservableObject {
     /// Offset from `player.facing`. `0` locks the camera directly behind the player.
     @Published var orbitYaw: Double = RaidMath.defaultOrbitYaw
     @Published var orbitPitch: Double = RaidMath.defaultOrbitPitch
+    /// Hemisphere zoom. `1.0` is a 30 ft radius; pinch ranges roughly 10–65 ft.
+    @Published var zoom: Double = RaidMath.defaultZoom
     /// When true, the D-pad orbits the camera instead of moving the player.
     @Published var cameraOrbitActive = false
     @Published var status: String = "Sandbox"
@@ -153,6 +155,18 @@ final class RaidSession: ObservableObject {
         }
     }
 
+    /// Snap the 3rd-person camera back behind the player at the default ~30 ft hemisphere.
+    func resetCamera() {
+        orbitYaw = RaidMath.defaultOrbitYaw
+        orbitPitch = RaidMath.defaultOrbitPitch
+        zoom = RaidMath.defaultZoom
+        cameraOrbitActive = false
+    }
+
+    func setZoom(_ next: Double) {
+        zoom = RaidMath.clampZoom(next)
+    }
+
     func adjustOrbitYaw(by delta: Double) {
         orbitYaw = RaidMath.wrapAngle(orbitYaw + delta)
     }
@@ -176,9 +190,7 @@ final class RaidSession: ObservableObject {
     }
 
     private func resetCameraLock() {
-        orbitYaw = RaidMath.defaultOrbitYaw
-        orbitPitch = RaidMath.defaultOrbitPitch
-        cameraOrbitActive = false
+        resetCamera()
     }
 
     /// Integrate D-pad steering or camera orbit for this frame.

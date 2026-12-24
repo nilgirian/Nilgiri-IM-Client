@@ -43,6 +43,7 @@ struct RaidViewport: UIViewRepresentable {
         context.coordinator.controller.cameraMode = session.cameraMode
         context.coordinator.controller.orbitYaw = Float(session.orbitYaw)
         context.coordinator.controller.orbitPitch = Float(session.orbitPitch)
+        context.coordinator.controller.zoom = Float(session.zoom)
         context.coordinator.controller.onTapEntity = { id in
             session.tapEntity(id)
         }
@@ -56,7 +57,7 @@ struct RaidViewport: UIViewRepresentable {
         let controller = RaidSceneController()
         weak var view: SCNView?
         private var lastPan = CGPoint.zero
-        private var pinchStart: Float = 1
+        private var pinchStart: Double = 1
 
         init(session: RaidSession) {
             self.session = session
@@ -97,10 +98,10 @@ struct RaidViewport: UIViewRepresentable {
         @MainActor
         @objc func pinched(_ gesture: UIPinchGestureRecognizer) {
             if gesture.state == .began {
-                pinchStart = controller.zoom
+                pinchStart = session.zoom
             }
-            let next = pinchStart * Float(gesture.scale)
-            controller.zoom = Float(RaidMath.clamp(Double(next), min: 0.45, max: 2.8))
+            session.setZoom(pinchStart * Double(gesture.scale))
+            controller.zoom = Float(session.zoom)
             controller.apply(world: session.world)
         }
     }
