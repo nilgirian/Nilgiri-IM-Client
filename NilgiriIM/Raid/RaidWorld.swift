@@ -1,0 +1,291 @@
+import Foundation
+
+enum RaidEntityKind: String, Codable, Equatable {
+    case player
+    case mob
+    case item
+    case obstacle
+    case corpse
+}
+
+enum RaidAnimState: String, Codable, Equatable {
+    case idle
+    case walk
+    case attack
+    case cast
+    case stun
+    case stone
+    case death
+}
+
+enum RaidFlag {
+    static let petrified = "petrified"
+    static let dead = "dead"
+    static let stunned = "stunned"
+    static let gettable = "gettable"
+    static let interactive = "interactive"
+    static let looted = "looted"
+    static let boss = "boss"
+    static let initiator = "initiator"
+}
+
+/// Logical collider plus presentation metadata. Matches `PROTOCOL.md` Section 1.1.
+struct RaidEntity: Equatable, Identifiable {
+    var id: String
+    var kind: RaidEntityKind
+    var label: String
+    var x: Double
+    var y: Double
+    var z: Double
+    var facing: Double
+    var radius: Double
+    var height: Double
+    var modelId: String
+    var animState: RaidAnimState
+    var flags: [String]
+    var hp: Double?
+    var maxHp: Double?
+    var mana: Double?
+    var maxMana: Double?
+    var mv: Double?
+    var maxMv: Double?
+    var vnum: Int?
+
+    var isPetrified: Bool { flags.contains(RaidFlag.petrified) }
+    var isDead: Bool { flags.contains(RaidFlag.dead) }
+    var isStunned: Bool { flags.contains(RaidFlag.stunned) }
+    var isGettable: Bool { flags.contains(RaidFlag.gettable) }
+    var isInteractive: Bool { flags.contains(RaidFlag.interactive) }
+    var isLooted: Bool { flags.contains(RaidFlag.looted) }
+    var isBoss: Bool { flags.contains(RaidFlag.boss) }
+    var isInitiator: Bool { flags.contains(RaidFlag.initiator) }
+    var isBox: Bool { kind == .item || kind == .obstacle || kind == .corpse }
+    var movementLocked: Bool { isPetrified || isDead || isStunned }
+
+    func withFlag(_ flag: String, enabled: Bool) -> RaidEntity {
+        var copy = self
+        if enabled {
+            if copy.flags.contains(flag) == false {
+                copy.flags.append(flag)
+            }
+        } else {
+            copy.flags.removeAll { $0 == flag }
+        }
+        return copy
+    }
+}
+
+struct RaidMapInfo: Equatable {
+    var length: Double
+    var width: Double
+    var heightCap: Double
+    var mapId: String?
+}
+
+struct RaidWorld: Equatable {
+    var raidId: String
+    var roomId: Int
+    var selfId: String
+    var initiatorId: String
+    var map: RaidMapInfo
+    var startX: Double
+    var startZ: Double
+    var tickHz: Double
+    var tick: Int
+    var entities: [RaidEntity]
+    var targetedId: String?
+    var aoeVisual: RaidAoEVisual?
+
+    var selfPlayer: RaidEntity? {
+        entities.first { $0.id == selfId }
+    }
+
+    var bossAlive: Bool {
+        entities.contains { $0.kind == .mob && $0.isBoss && $0.isDead == false }
+    }
+
+    func entity(id: String) -> RaidEntity? {
+        entities.first { $0.id == id }
+    }
+
+    mutating func replace(_ entity: RaidEntity) {
+        if let index = entities.firstIndex(where: { $0.id == entity.id }) {
+            entities[index] = entity
+        } else {
+            entities.append(entity)
+        }
+    }
+
+    mutating func remove(id: String) {
+        entities.removeAll { $0.id == id }
+        if targetedId == id {
+            targetedId = nil
+        }
+    }
+
+    var losBlockers: [(x: Double, z: Double, halfExtent: Double)] {
+        entities.compactMap { entity in
+            guard entity.isBox else { return nil }
+            return (entity.x, entity.z, entity.radius)
+        }
+    }
+
+    static func room1202Sandbox(playerName: String) -> RaidWorld {
+        RaidWorld.spawn(
+            blueprint: .room1202,
+            raidId: "sandbox-1202",
+            roomId: 1202,
+            playerId: "player-1",
+            playerName: playerName,
+            initiator: true
+        )
+    }
+
+    static func spawn(
+        blueprint: RaidBlueprint,
+        raidId: String,
+        roomId: Int,
+        playerId: String,
+        playerName: String,
+        initiator: Bool
+    ) -> RaidWorld {
+        let label = firstWord(playerName)
+        let playerSpawn = RaidMath.clampSpawn(
+            x: blueprint.startX,
+            z: blueprint.startZ,
+            radius: RaidMath.playerRadius,
+            length: blueprint.length,
+            width: blueprint.width
+        )
+        var flags = [String]()
+        if initiator { flags.append(RaidFlag.initiator) }
+        var entities: [RaidEntity] = [
+            RaidEntity(
+                id: playerId,
+                kind: .player,
+                label: label,
+                x: playerSpawn.x,
+                y: 0,
+                z: playerSpawn.z,
+                facing: 0,
+                radius: RaidMath.playerRadius,
+                height: RaidMath.playerHeight,
+                modelId: "player_human",
+                animState: .idle,
+                flags: flags,
+                hp: 100,
+                maxHp: 100,
+                mana: 50,
+                maxMana: 50,
+                mv: 80,
+                maxMv: 80,
+                vnum: nil
+            )
+        ]
+
+        for item in blueprint.items {
+            let info = RaidCatalog.item(item.vnum)
+            let spawn = RaidMath.clampSpawn(
+                x: item.x,
+                z: item.z,
+                radius: RaidMath.itemHalfExtent,
+                length: blueprint.length,
+                width: blueprint.width
+            )
+            var itemFlags: [String] = []
+            if info.gettable { itemFlags.append(RaidFlag.gettable) }
+            if info.interactive { itemFlags.append(RaidFlag.interactive) }
+            entities.append(
+                RaidEntity(
+                    id: "item-\(item.vnum)",
+                    kind: .item,
+                    label: info.label,
+                    x: spawn.x,
+                    y: 0,
+                    z: spawn.z,
+                    facing: 0,
+                    radius: RaidMath.itemHalfExtent,
+                    height: info.height,
+                    modelId: info.modelId,
+                    animState: .idle,
+                    flags: itemFlags,
+                    vnum: item.vnum
+                )
+            )
+        }
+
+        for npc in blueprint.npcs {
+            entities.append(mobEntity(npc, boss: false, length: blueprint.length, width: blueprint.width))
+        }
+        entities.append(mobEntity(blueprint.boss, boss: true, length: blueprint.length, width: blueprint.width))
+
+        return RaidWorld(
+            raidId: raidId,
+            roomId: roomId,
+            selfId: playerId,
+            initiatorId: initiator ? playerId : "",
+            map: RaidMapInfo(
+                length: blueprint.length,
+                width: blueprint.width,
+                heightCap: RaidMath.heightCap,
+                mapId: blueprint.mapId
+            ),
+            startX: blueprint.startX,
+            startZ: blueprint.startZ,
+            tickHz: RaidMath.defaultTickHz,
+            tick: 0,
+            entities: entities,
+            targetedId: nil,
+            aoeVisual: nil
+        )
+    }
+
+    private static func mobEntity(
+        _ spawn: RaidBlueprintMob,
+        boss: Bool,
+        length: Double,
+        width: Double
+    ) -> RaidEntity {
+        let info = RaidCatalog.mob(spawn.vnum, boss: boss)
+        let point = RaidMath.clampSpawn(
+            x: spawn.x,
+            z: spawn.z,
+            radius: info.radius,
+            length: length,
+            width: width
+        )
+        var flags: [String] = []
+        if info.boss { flags.append(RaidFlag.boss) }
+        return RaidEntity(
+            id: "mob-\(spawn.vnum)",
+            kind: .mob,
+            label: info.label,
+            x: point.x,
+            y: 0,
+            z: point.z,
+            facing: Double.pi,
+            radius: info.radius,
+            height: info.height,
+            modelId: info.modelId,
+            animState: .idle,
+            flags: flags,
+            hp: info.hp,
+            maxHp: info.hp,
+            vnum: spawn.vnum
+        )
+    }
+
+    static func firstWord(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "player" }
+        return String(trimmed.split(whereSeparator: \.isWhitespace).first ?? "player")
+    }
+}
+
+struct RaidAoEVisual: Equatable {
+    var sourceId: String
+    var x: Double
+    var z: Double
+    var radius: Double
+    var remaining: Double
+}
