@@ -765,8 +765,10 @@ private enum TranscriptWord {
 /// door's destination is the keyword in parentheses, including an immortal
 /// suffix such as ` [3131]` or ` (hidden)`. `(too dark to tell)` stays an
 /// open exit. The command matches the compass for an open or dark exit
-/// (`east`). A closed door sends `open <direction>`, which is the Circle
-/// form for that exit. The compass itself still does not send on a closed door.
+/// (`east`). A closed door sends `open <keyword> <direction>`: the server's
+/// `open` takes one door keyword, then an optional direction. The first word
+/// inside the parentheses is that keyword (`door` for `(door)`, `iron` for
+/// `(iron gate)`). The compass itself still does not send on a closed door.
 private enum ScrollbackExit {
     private static let directions = ["north", "south", "east", "west", "up", "down"]
     private static let tooDarkToTell = "(too dark to tell)"
@@ -778,7 +780,8 @@ private enum ScrollbackExit {
         guard let parsed = parse(plainLine(lines[index])) else { return nil }
         guard listingContains(lines: lines, index: index) else { return nil }
         if parsed.closed {
-            return "open \(parsed.command)"
+            guard let keyword = parsed.doorKeyword, keyword.isEmpty == false else { return nil }
+            return "open \(keyword) \(parsed.command)"
         }
         return parsed.command
     }
@@ -816,7 +819,7 @@ private enum ScrollbackExit {
 
     /// Same direction prefix as the compass listing. Closed is decided after
     /// immortal suffixes are peeled, so `(door) [3131]` stays a closed door.
-    private static func parse(_ line: String) -> (command: String, closed: Bool)? {
+    private static func parse(_ line: String) -> (command: String, closed: Bool, doorKeyword: String?)? {
         let folded = line.lowercased()
         for command in directions {
             guard folded.hasPrefix(command) else { continue }
@@ -827,13 +830,15 @@ private enum ScrollbackExit {
             rest = rest.dropFirst().drop(while: \.isWhitespace)
             let destination = rest.trimmingCharacters(in: .whitespacesAndNewlines)
             guard destination.isEmpty == false else { continue }
-            return (command, isClosedDoor(destination))
+            let closed = isClosedDoor(destination)
+            return (command, closed, closed ? doorKeyword(in: destination) : nil)
         }
         return nil
     }
 
     /// Parentheses around the destination, after immortal suffixes, are a
-    /// closed door. Darkness is an open exit into an unlit room.
+    /// closed door. Darkness is an open exit into an unlit room. An open
+    /// door keeps the room name in front of the keyword, so that line walks.
     private static func isClosedDoor(_ destination: String) -> Bool {
         let peeled = peelImmortalSuffixes(destination)
         let folded = peeled.lowercased()
@@ -841,6 +846,20 @@ private enum ScrollbackExit {
             return false
         }
         return peeled.first == "(" && peeled.last == ")"
+    }
+
+    /// First word inside `(name)`, after immortal suffixes. `open` matches
+    /// one keyword, and the first word is the door's primary keyword.
+    private static func doorKeyword(in destination: String) -> String? {
+        let peeled = peelImmortalSuffixes(destination)
+        guard peeled.first == "(", peeled.last == ")", peeled.count >= 2 else { return nil }
+        let inner = peeled.dropFirst().dropLast()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard inner.isEmpty == false else { return nil }
+        guard let token = inner.split(whereSeparator: \.isWhitespace).first else { return nil }
+        let keyword = String(token).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard keyword.isEmpty == false else { return nil }
+        return keyword.lowercased()
     }
 
     /// Drops trailing ` [70]` and ` (hidden)` so the door keyword is what remains.
@@ -898,10 +917,14 @@ private enum TranscriptLinkOpener {
 private final class TranscriptLayoutManager: NSLayoutManager {
     var separatorRanges: [NSRange] = []
     private(set) var hiliteRange: NSRange?
+    /// Brief wash on a tapped exit line. Overlay only: glyphs and layout stay put.
+    private(set) var exitFlashRange: NSRange?
+    private(set) var exitFlashAlpha: CGFloat = 0
     /// Matrix Mode. The yellow wash becomes a green of similar brightness.
     var matrixEnabled = false
     private var drawingRules = false
     private static let hiliteFill = UIColor(red: 0.98, green: 0.80, blue: 0.22, alpha: 0.45)
+    private static let exitFlashFill = UIColor(white: 1, alpha: 0.32)
 
     func setHilite(_ range: NSRange?) {
         let next = range.flatMap { $0.length > 0 ? $0 : nil }
@@ -917,8 +940,30 @@ private final class TranscriptLayoutManager: NSLayoutManager {
         }
     }
 
+    func setExitFlash(_ range: NSRange?, alpha: CGFloat = 1) {
+        let next = range.flatMap { $0.length > 0 ? $0 : nil }
+        let nextAlpha = next == nil ? 0 : max(0, min(1, alpha))
+        let sameRange: Bool
+        if let exitFlashRange, let next {
+            sameRange = NSEqualRanges(exitFlashRange, next)
+        } else {
+            sameRange = exitFlashRange == nil && next == nil
+        }
+        if sameRange, abs(exitFlashAlpha - nextAlpha) < 0.01 { return }
+        let previous = exitFlashRange
+        exitFlashRange = next
+        exitFlashAlpha = nextAlpha
+        if let previous, previous.length > 0 {
+            invalidateDisplay(forCharacterRange: previous)
+        }
+        if let next {
+            invalidateDisplay(forCharacterRange: next)
+        }
+    }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        drawExitFlash(forGlyphRange: glyphsToShow, at: origin)
         guard let range = hiliteRange, range.length > 0,
               let storage = textStorage, NSMaxRange(range) <= storage.length,
               let container = textContainers.first else { return }
@@ -932,6 +977,31 @@ private final class TranscriptLayoutManager: NSLayoutManager {
             in: container
         ) { rect, _ in
             let box = rect.offsetBy(dx: origin.x, dy: origin.y).insetBy(dx: 0, dy: 0.5)
+            guard box.isNull == false, box.width > 0.5, box.height > 0.5 else { return }
+            UIBezierPath(roundedRect: box, cornerRadius: 2).fill()
+        }
+    }
+
+    /// Paint behind the tapped exit line. Does not change the attributed text,
+    /// the content offset, or first responder.
+    private func drawExitFlash(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard let range = exitFlashRange, range.length > 0, exitFlashAlpha > 0.01,
+              let storage = textStorage, NSMaxRange(range) <= storage.length,
+              let container = textContainers.first else { return }
+        let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        let overlap = NSIntersectionRange(glyphs, glyphsToShow)
+        guard overlap.length > 0 else { return }
+        let fill = Self.exitFlashFill.withAlphaComponent(Self.exitFlashFill.cgColor.alpha * exitFlashAlpha)
+        MatrixShade.display(fill, enabled: matrixEnabled).setFill()
+        enumerateEnclosingRects(
+            forGlyphRange: overlap,
+            withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+            in: container
+        ) { rect, _ in
+            var box = rect.offsetBy(dx: origin.x, dy: origin.y)
+            box.origin.x = origin.x
+            box.size.width = container.size.width
+            box = box.insetBy(dx: 0, dy: 0.5)
             guard box.isNull == false, box.width > 0.5, box.height > 0.5 else { return }
             UIBezierPath(roundedRect: box, cornerRadius: 2).fill()
         }
@@ -1388,7 +1458,7 @@ private struct TranscriptLog: UIViewRepresentable {
     var onRevealFinished: (String) -> Void
     /// Hilited word, or nil when the hilite clears. The line text is not edited.
     var onHilitedWord: (String?) -> Void
-    /// Direction or `open <direction>` from a tap on an exits listing.
+    /// Direction or `open <keyword> <direction>` from a tap on an exits listing.
     /// The line text is not edited.
     var onExitCommand: (String) -> Void
 
@@ -1523,6 +1593,7 @@ private struct TranscriptLog: UIViewRepresentable {
 
     static func dismantleUIView(_: TranscriptHost, coordinator: Coordinator) {
         coordinator.cancelHilitePublish()
+        coordinator.cancelExitFlash()
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -1630,6 +1701,14 @@ private struct TranscriptLog: UIViewRepresentable {
         private var measuringHilite = false
         /// Set for the body of `updateUIView` until the offset is restored.
         var holdHiliteClear = false
+        /// Tapped exit line, kept by id so an append or a cap trim can put the
+        /// wash back on the same row. Overlay only.
+        private var exitFlashLineID: String?
+        private var exitFlashGeneration = 0
+        /// Hold the wash, then fade it. ~250ms of full brightness.
+        private static let exitFlashHold: TimeInterval = 0.25
+        private static let exitFlashFade: TimeInterval = 0.10
+        private static let exitFlashFadeSteps = 5
 
         /// A resume reveal owns the offset until it eases to the bottom.
         /// The launch cover is not that reveal: the reader cannot see it, and
@@ -2177,6 +2256,9 @@ private struct TranscriptLog: UIViewRepresentable {
             if let range = textView.rules?.hiliteRange, cut <= range.location {
                 textView.rules?.setHilite(nil)
             }
+            if let range = textView.rules?.exitFlashRange, cut <= range.location {
+                textView.rules?.setExitFlash(nil)
+            }
             // Replacing the storage drops the offset to the top and reports a
             // scroll. A character switch is not the reader leaving the tail.
             let switching = followNewSession
@@ -2221,6 +2303,7 @@ private struct TranscriptLog: UIViewRepresentable {
             // is not placed on the enlarged line above it.
             _ = textView.settledContentHeight()
             remapHilite(in: textView)
+            remapExitFlash(in: textView)
             textView.setNeedsDisplay()
         }
 
@@ -2423,8 +2506,10 @@ private struct TranscriptLog: UIViewRepresentable {
                 clearHilite()
                 return
             }
-            if let command = exitCommand(in: textView, at: point) {
+            if let tapped = exitTap(in: textView, at: point) {
+                flashExitLine(tapped.lineID, in: textView)
                 let callback = onExitCommand
+                let command = tapped.command
                 DispatchQueue.main.async {
                     callback(command)
                 }
@@ -2441,14 +2526,86 @@ private struct TranscriptLog: UIViewRepresentable {
         /// Exit listing under the tap, or nil when this row is ordinary text.
         /// Uses the stored line, not a rewritten copy. Selection and a drag
         /// still belong to the text view.
-        private func exitCommand(in textView: TranscriptTextView, at point: CGPoint) -> String? {
+        private func exitTap(
+            in textView: TranscriptTextView,
+            at point: CGPoint
+        ) -> (command: String, lineID: String)? {
             guard let charIndex = TranscriptWord.characterIndex(in: textView, at: point) else { return nil }
             guard let marker = store.markers.last(where: {
                 charIndex >= $0.location && charIndex < $0.location + $0.contentLength
             }) else { return nil }
             guard marker.separator == false else { return nil }
             guard let index = lines.firstIndex(where: { $0.id == marker.id }) else { return nil }
-            return ScrollbackExit.command(lines: lines, index: index)
+            guard let command = ScrollbackExit.command(lines: lines, index: index) else { return nil }
+            return (command, marker.id)
+        }
+
+        /// Brighten the tapped exit line, then fade it. Layout, scroll offset,
+        /// and keyboard focus are left alone.
+        private func flashExitLine(_ lineID: String, in textView: TranscriptTextView) {
+            exitFlashLineID = lineID
+            exitFlashGeneration += 1
+            let generation = exitFlashGeneration
+            remapExitFlash(in: textView, alpha: 1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.exitFlashHold) { [weak self] in
+                guard let self, generation == self.exitFlashGeneration else { return }
+                self.fadeExitFlash(generation: generation, step: 0)
+            }
+        }
+
+        private func fadeExitFlash(generation: Int, step: Int) {
+            guard generation == exitFlashGeneration else { return }
+            guard let textView else {
+                clearExitFlash()
+                return
+            }
+            if step >= Self.exitFlashFadeSteps {
+                clearExitFlash()
+                return
+            }
+            let remaining = 1 - CGFloat(step + 1) / CGFloat(Self.exitFlashFadeSteps)
+            remapExitFlash(in: textView, alpha: remaining)
+            let delay = Self.exitFlashFade / Double(Self.exitFlashFadeSteps)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.fadeExitFlash(generation: generation, step: step + 1)
+            }
+        }
+
+        private func remapExitFlash(in textView: TranscriptTextView, alpha: CGFloat? = nil) {
+            guard let lineID = exitFlashLineID else {
+                textView.rules?.setExitFlash(nil)
+                return
+            }
+            guard let marker = store.markers.first(where: { $0.id == lineID && $0.separator == false }),
+                  marker.contentLength > 0 else {
+                clearExitFlash()
+                return
+            }
+            let storageLength = textView.textStorage.length
+            guard marker.location < storageLength else {
+                clearExitFlash()
+                return
+            }
+            let length = min(marker.contentLength, storageLength - marker.location)
+            guard length > 0 else {
+                clearExitFlash()
+                return
+            }
+            let nextAlpha = alpha ?? textView.rules?.exitFlashAlpha ?? 1
+            textView.rules?.setExitFlash(
+                NSRange(location: marker.location, length: length),
+                alpha: nextAlpha
+            )
+        }
+
+        private func clearExitFlash() {
+            exitFlashGeneration += 1
+            exitFlashLineID = nil
+            textView?.rules?.setExitFlash(nil)
+        }
+
+        func cancelExitFlash() {
+            clearExitFlash()
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive _: UITouch) -> Bool {
