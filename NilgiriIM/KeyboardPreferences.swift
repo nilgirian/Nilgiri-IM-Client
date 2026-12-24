@@ -592,6 +592,7 @@ struct KeyboardSettingsDrawer: View {
                 Toggle("Say only (hide Send)", isOn: $preferences.sayOnly)
                 Toggle("Autocorrect", isOn: $preferences.autocorrect)
                 Toggle("Large status line", isOn: $preferences.largeStatusLine)
+                RaidLaunchButton()
                 VStack(alignment: .leading, spacing: 12) {
                     reportIssuesLine
                     infoLink("Ultimate Beginner's Guide", urlString: Self.ultimateBeginnersGuideURL)

@@ -20,6 +20,7 @@ struct NilgiriIMApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var session = IMSession()
+    @StateObject private var raidLaunch = RaidLaunchStore()
     /// Launch cover only. Session restore starts in the same appearance and is not gated on this.
     @State private var showLaunchSplash = true
 
@@ -27,6 +28,7 @@ struct NilgiriIMApp: App {
         WindowGroup {
             RootView()
                 .environmentObject(session)
+                .environmentObject(raidLaunch)
                 .environment(\.launchSplashVisible, showLaunchSplash)
                 .accessibilityHidden(showLaunchSplash)
                 .onAppear {
@@ -197,6 +199,7 @@ private struct LaunchSplash: View {
 
 struct RootView: View {
     @EnvironmentObject private var session: IMSession
+    @EnvironmentObject private var raidLaunch: RaidLaunchStore
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -209,7 +212,14 @@ struct RootView: View {
                 LoginView()
             }
         }
+        .fullScreenCover(isPresented: $raidLaunch.presented) {
+            RaidView(playerName: session.character ?? session.name)
+                .environmentObject(raidLaunch)
+        }
         .onAppear {
+            syncOrientationLock()
+        }
+        .onChange(of: raidLaunch.presented) { _, _ in
             syncOrientationLock()
         }
         .onChange(of: scenePhase) { _, phase in
@@ -268,7 +278,12 @@ struct RootView: View {
 
     /// Login and the name/email form are portrait on iPhone. Wizard steps
     /// rotate once the greeting is showing. The transcript and iPad stay free.
+    /// The 3D raid sandbox locks landscape while it is on screen.
     private func syncOrientationLock() {
+        if raidLaunch.presented {
+            RaidOrientation.lockLandscape()
+            return
+        }
         let phone = UIDevice.current.userInterfaceIdiom == .phone
         let inPlay = session.token != nil || session.choosingCharacter
         let portraitOnly = phone && inPlay == false

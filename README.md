@@ -33,6 +33,7 @@ Push notifications only work in builds signed for the official app, because the 
 | `Theme.swift` | Shared colors and translucent bar styling |
 | `KeyboardPreferences.swift` | Left-edge menu and saved keyboard hide switches |
 | `Models.swift` | Shared data types |
+| `Raid/` | Phase 1 3D raid sandbox, SceneKit viewport, and WebSocket client |
 
 ## Reporting problems
 

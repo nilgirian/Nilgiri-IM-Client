@@ -96,6 +96,8 @@ struct LoginView: View {
                             .matrixAccentText()
                             .disabled(session.busy)
                         }
+                        RaidLaunchButton()
+                            .padding(.top, 8)
                     }
                 }
             }

@@ -1,0 +1,634 @@
+import Foundation
+
+/// Offline Room 1202 simulation so the 3D viewport can be tested with no Raid Service.
+final class RaidSandboxEngine {
+    private(set) var world: RaidWorld
+    private(set) var log: [String] = []
+    private var moveX = 0.0
+    private var moveZ = 0.0
+    private var lastMeleeAt: [String: TimeInterval] = [:]
+    private var stunUntil: [String: TimeInterval] = [:]
+    private var ended = false
+
+    var onLeave: (() -> Void)?
+
+    init(playerName: String) {
+        world = .room1202Sandbox(playerName: playerName)
+        append("Room 1202 sandbox. Walk with the D-pad. Tap a mob to target.")
+        append("Coin is gettable. Fountain drinks within 3 ft. Leave at START.")
+    }
+
+    var isEnded: Bool { ended }
+
+    func setMove(dx: Double, dz: Double) {
+        let normalized = RaidMath.normalizeMove(dx: dx, dz: dz)
+        moveX = normalized.dx
+        moveZ = normalized.dz
+    }
+
+    func setTarget(_ entityId: String) {
+        if entityId.isEmpty {
+            world.targetedId = nil
+            append("Target cleared.")
+            return
+        }
+        guard let entity = world.entity(id: entityId) else {
+            append("No such target.")
+            return
+        }
+        world.targetedId = entityId
+        append("Target: \(entity.label).")
+    }
+
+    func tap(entityId: String) {
+        guard let entity = world.entity(id: entityId) else { return }
+        switch entity.kind {
+        case .mob:
+            setTarget(entityId)
+        case .corpse:
+            perform(kind: "loot", targetId: entityId, spell: nil, aoe: nil, verb: nil, text: nil)
+        case .item:
+            if entity.isGettable {
+                perform(kind: "pickup", targetId: entityId, spell: nil, aoe: nil, verb: nil, text: nil)
+            } else if entity.isInteractive {
+                perform(kind: "use", targetId: entityId, spell: nil, aoe: nil, verb: "drink", text: nil)
+            } else {
+                append("\(entity.label) is an obstacle.")
+            }
+        case .player, .obstacle:
+            setTarget(entityId)
+        }
+    }
+
+    func hotButton(_ name: String) {
+        switch name.lowercased() {
+        case "attack":
+            perform(kind: "attack", targetId: world.targetedId, spell: nil, aoe: nil, verb: nil, text: nil)
+        case "kick":
+            perform(kind: "cast", targetId: world.targetedId, spell: "kick", aoe: false, verb: nil, text: nil)
+        case "heal":
+            perform(kind: "cast", targetId: world.selfId, spell: "heal", aoe: false, verb: nil, text: nil)
+        case "bless":
+            perform(kind: "cast", targetId: world.selfId, spell: "bless", aoe: false, verb: nil, text: nil)
+        case "fireball":
+            perform(kind: "cast", targetId: world.targetedId, spell: "fireball", aoe: true, verb: nil, text: nil)
+        case "loot", "use", "loot/use":
+            performContextUse()
+        case "leave":
+            perform(kind: "leave", targetId: nil, spell: nil, aoe: nil, verb: nil, text: nil)
+        default:
+            append("Unknown action \(name).")
+        }
+    }
+
+    func command(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.isEmpty == false else { return }
+        perform(kind: "command", targetId: nil, spell: nil, aoe: nil, verb: nil, text: text)
+    }
+
+    func tick(dt: Double, now: TimeInterval) {
+        guard ended == false else { return }
+        world.tick += 1
+        expireStun(now: now)
+        moveSelf(dt: dt)
+        moveMobs(dt: dt)
+        resolveMobMelee(now: now)
+        if var visual = world.aoeVisual {
+            visual.remaining -= dt
+            world.aoeVisual = visual.remaining > 0 ? visual : nil
+        }
+        if var player = world.selfPlayer, player.animState == .attack || player.animState == .cast {
+            player.animState = hypot(moveX, moveZ) > 0.05 ? .walk : .idle
+            world.replace(player)
+        }
+    }
+
+    // MARK: - Actions
+
+    private func perform(
+        kind: String,
+        targetId: String?,
+        spell: String?,
+        aoe: Bool?,
+        verb: String?,
+        text: String?
+    ) {
+        guard ended == false else { return }
+        guard var player = world.selfPlayer else { return }
+        if player.isDead, kind != "leave" {
+            append("You are dead. Leave the raid.")
+            return
+        }
+        if player.isPetrified {
+            append("You are petrified.")
+            return
+        }
+        if player.isStunned, kind != "leave" {
+            append("You are stunned.")
+            return
+        }
+
+        switch kind {
+        case "attack":
+            melee(player: &player, targetId: targetId, damage: 12, stun: false, label: "hit")
+        case "cast":
+            cast(player: &player, targetId: targetId, spell: spell ?? "", aoe: aoe ?? false)
+        case "loot":
+            loot(player: player, targetId: targetId)
+        case "pickup":
+            pickup(player: player, targetId: targetId)
+        case "use":
+            use(player: &player, targetId: targetId, verb: verb ?? "drink")
+        case "leave":
+            leave(player: player)
+        case "command":
+            runCommand(text ?? "", player: player)
+        default:
+            append("Unknown action.")
+        }
+        if world.entity(id: player.id) != nil {
+            world.replace(player)
+        }
+    }
+
+    private func performContextUse() {
+        guard let player = world.selfPlayer else { return }
+        if let corpse = nearest(kind: .corpse, to: player), inReach(player, corpse) {
+            loot(player: player, targetId: corpse.id)
+            return
+        }
+        if let item = nearestInteractable(to: player) {
+            if item.isGettable {
+                pickup(player: player, targetId: item.id)
+            } else {
+                var mutable = player
+                use(player: &mutable, targetId: item.id, verb: "drink")
+                world.replace(mutable)
+            }
+            return
+        }
+        append("Nothing to loot or use within 3 ft.")
+    }
+
+    private func melee(player: inout RaidEntity, targetId: String?, damage: Double, stun: Bool, label: String) {
+        guard let targetId, var target = world.entity(id: targetId), target.kind == .mob, target.isDead == false else {
+            append("You have no mob targeted.")
+            return
+        }
+        guard RaidMath.circlesInMeleeReach(
+            x1: player.x, z1: player.z, r1: player.radius,
+            x2: target.x, z2: target.z, r2: target.radius
+        ) else {
+            append("\(target.label) is out of reach.")
+            return
+        }
+        player.animState = .attack
+        player.facing = RaidMath.facing(dx: target.x - player.x, dz: target.z - player.z)
+        let hp = max(0, (target.hp ?? 0) - damage)
+        target.hp = hp
+        append("You \(label) \(target.label) for \(Int(damage)).")
+        if stun {
+            target = target.withFlag(RaidFlag.stunned, enabled: true)
+            target.animState = .stun
+            stunUntil[target.id] = Date().timeIntervalSince1970 + 4
+            append("\(target.label) is stunned.")
+        }
+        if hp <= 0 {
+            killMob(&target)
+        } else {
+            world.replace(target)
+        }
+    }
+
+    private func cast(player: inout RaidEntity, targetId: String?, spell: String, aoe: Bool) {
+        let manaCost: Double
+        switch spell {
+        case "heal": manaCost = 10
+        case "bless": manaCost = 8
+        case "fireball": manaCost = 15
+        case "kick": manaCost = 0
+        default:
+            append("You do not know \(spell).")
+            return
+        }
+        if (player.mana ?? 0) < manaCost {
+            append("You do not have enough mana.")
+            return
+        }
+
+        if spell == "heal" {
+            player.mana = (player.mana ?? 0) - manaCost
+            player.hp = min(player.maxHp ?? 100, (player.hp ?? 0) + 25)
+            player.animState = .cast
+            append("You heal yourself.")
+            return
+        }
+        if spell == "bless" {
+            player.mana = (player.mana ?? 0) - manaCost
+            player.animState = .cast
+            append("You bless yourself.")
+            return
+        }
+        if spell == "kick" {
+            melee(player: &player, targetId: targetId, damage: 8, stun: true, label: "kick")
+            return
+        }
+
+        guard let targetId, let target = world.entity(id: targetId), target.kind == .mob else {
+            append("You have no mob targeted.")
+            return
+        }
+
+        if aoe {
+            guard RaidMath.inAoERange(x1: player.x, z1: player.z, x2: target.x, z2: target.z) else {
+                append("\(target.label) is outside the 25 ft blast.")
+                return
+            }
+            player.mana = (player.mana ?? 0) - manaCost
+            player.animState = .cast
+            world.aoeVisual = RaidAoEVisual(
+                sourceId: player.id,
+                x: player.x,
+                z: player.z,
+                radius: RaidMath.aoeRadius,
+                remaining: 1.2
+            )
+            var hits: [String] = []
+            var blocked: [String] = []
+            for mob in world.entities where mob.kind == .mob && mob.isDead == false {
+                let inRange = RaidMath.inAoERange(x1: player.x, z1: player.z, x2: mob.x, z2: mob.z)
+                guard inRange else { continue }
+                let los = RaidMath.hasLineOfSight(
+                    fromX: player.x, fromZ: player.z,
+                    toX: mob.x, toZ: mob.z,
+                    blockers: world.losBlockers
+                )
+                if los {
+                    hits.append(mob.id)
+                } else {
+                    blocked.append(mob.id)
+                }
+            }
+            append("You cast fireball.")
+            for id in hits {
+                guard var mob = world.entity(id: id) else { continue }
+                let hp = max(0, (mob.hp ?? 0) - 25)
+                mob.hp = hp
+                append("Fireball hits \(mob.label) for 25.")
+                if hp <= 0 {
+                    killMob(&mob)
+                } else {
+                    world.replace(mob)
+                }
+            }
+            for id in blocked {
+                if let mob = world.entity(id: id) {
+                    append("\(mob.label) is blocked from the blast.")
+                }
+            }
+            return
+        }
+
+        guard RaidMath.circlesInMeleeReach(
+            x1: player.x, z1: player.z, r1: player.radius,
+            x2: target.x, z2: target.z, r2: target.radius
+        ) else {
+            append("\(target.label) is out of reach.")
+            return
+        }
+        let los = RaidMath.hasLineOfSight(
+            fromX: player.x, fromZ: player.z,
+            toX: target.x, toZ: target.z,
+            blockers: world.losBlockers
+        )
+        guard los else {
+            append("Line of sight to \(target.label) is blocked.")
+            return
+        }
+        player.mana = (player.mana ?? 0) - manaCost
+        melee(player: &player, targetId: targetId, damage: 18, stun: false, label: "blast")
+    }
+
+    private func loot(player: RaidEntity, targetId: String?) {
+        guard player.isInitiator || player.id == world.initiatorId else {
+            append("Only the raid initiator can loot.")
+            return
+        }
+        guard let targetId, let corpse = world.entity(id: targetId), corpse.kind == .corpse else {
+            append("There is no corpse to loot.")
+            return
+        }
+        guard inReach(player, corpse) else {
+            append("The corpse is out of reach.")
+            return
+        }
+        if corpse.isLooted {
+            append("The corpse is already looted.")
+            return
+        }
+        world.remove(id: corpse.id)
+        append("You loot the corpse of \(corpse.label).")
+    }
+
+    private func pickup(player: RaidEntity, targetId: String?) {
+        guard player.isInitiator || player.id == world.initiatorId else {
+            append("Only the raid initiator can pick that up.")
+            return
+        }
+        guard let targetId, let item = world.entity(id: targetId), item.kind == .item else {
+            append("There is nothing to pick up.")
+            return
+        }
+        guard item.isGettable else {
+            append("You cannot pick up \(item.label).")
+            return
+        }
+        guard inReach(player, item) else {
+            append("\(item.label) is out of reach.")
+            return
+        }
+        world.remove(id: item.id)
+        append("You pick up \(item.label).")
+    }
+
+    private func use(player: inout RaidEntity, targetId: String?, verb: String) {
+        guard let targetId, let item = world.entity(id: targetId), item.kind == .item else {
+            append("There is nothing to use.")
+            return
+        }
+        guard item.isInteractive else {
+            append("You cannot \(verb) \(item.label).")
+            return
+        }
+        guard inReach(player, item) else {
+            append("\(item.label) is out of reach.")
+            return
+        }
+        append("You \(verb) \(item.label).")
+        if verb == "drink" {
+            player.hp = min(player.maxHp ?? 100, (player.hp ?? 0) + 5)
+        }
+    }
+
+    private func leave(player: RaidEntity) {
+        let atStart = RaidMath.radiusTouchesStart(
+            px: player.x, pz: player.z, radius: player.radius,
+            startX: world.startX, startZ: world.startZ
+        )
+        if player.isDead || world.bossAlive == false || atStart {
+            ended = true
+            append("You leave the raid.")
+            onLeave?()
+            return
+        }
+        append("You can leave at START, after the boss falls, or if you die.")
+    }
+
+    private func runCommand(_ text: String, player: RaidEntity) {
+        let lower = text.lowercased()
+        if lower == "leave" {
+            leave(player: player)
+            return
+        }
+        if lower.hasPrefix("drink") {
+            if let fountain = world.entities.first(where: { $0.label == "fountain" }) {
+                var mutable = player
+                use(player: &mutable, targetId: fountain.id, verb: "drink")
+                world.replace(mutable)
+            } else {
+                append("There is no fountain here.")
+            }
+            return
+        }
+        if lower.contains("corpse") || lower.hasPrefix("get ") || lower.hasPrefix("loot") {
+            if lower.contains("coin"), let coin = world.entities.first(where: { $0.label == "coin" }) {
+                pickup(player: player, targetId: coin.id)
+                return
+            }
+            if let corpse = nearest(kind: .corpse, to: player) {
+                loot(player: player, targetId: corpse.id)
+            } else {
+                append("There is no corpse here.")
+            }
+            return
+        }
+        if lower.hasPrefix("kill ") || lower.hasPrefix("attack ") {
+            let name = String(lower.split(separator: " ").dropFirst().joined(separator: " "))
+            if let mob = world.entities.first(where: { $0.kind == .mob && $0.label == name }) {
+                world.targetedId = mob.id
+                var mutable = player
+                melee(player: &mutable, targetId: mob.id, damage: 12, stun: false, label: "hit")
+                world.replace(mutable)
+            } else {
+                append("You do not see \(name).")
+            }
+            return
+        }
+        if lower.hasPrefix("cast ") {
+            let spell = String(lower.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            var mutable = player
+            let aoe = spell.contains("fireball")
+            let name = spell.replacingOccurrences(of: "'", with: "").split(separator: " ").first.map(String.init) ?? spell
+            cast(player: &mutable, targetId: world.targetedId, spell: name, aoe: aoe)
+            world.replace(mutable)
+            return
+        }
+        append("Unknown command.")
+    }
+
+    // MARK: - Simulation
+
+    private func moveSelf(dt: Double) {
+        guard var player = world.selfPlayer else { return }
+        if player.movementLocked {
+            player.animState = player.isPetrified ? .stone : (player.isDead ? .death : .stun)
+            world.replace(player)
+            return
+        }
+        let speed = RaidMath.walkSpeed * dt
+        let stepX = moveX * speed
+        let stepZ = moveZ * speed
+        if hypot(stepX, stepZ) < 1e-6 {
+            if player.animState == .walk { player.animState = .idle }
+            world.replace(player)
+            return
+        }
+        var next = RaidMath.moveWithBounds(
+            x: player.x, z: player.z,
+            dx: stepX, dz: stepZ,
+            radius: player.radius,
+            length: world.map.length,
+            width: world.map.width
+        )
+        next = collideBoxes(x: next.x, z: next.z, radius: player.radius)
+        player.x = next.x
+        player.z = next.z
+        player.facing = RaidMath.facing(dx: moveX, dz: moveZ)
+        player.animState = .walk
+        if var mv = player.mv {
+            mv = max(0, mv - dt)
+            player.mv = mv
+        }
+        world.replace(player)
+    }
+
+    private func moveMobs(dt: Double) {
+        guard let player = world.selfPlayer, player.isDead == false else { return }
+        for mob in world.entities where mob.kind == .mob && mob.isDead == false {
+            var nextMob = mob
+            if nextMob.isStunned {
+                nextMob.animState = .stun
+                world.replace(nextMob)
+                continue
+            }
+            let dist = RaidMath.distance(x1: mob.x, z1: mob.z, x2: player.x, z2: player.z)
+            let aggro = mob.isBoss ? 80.0 : 50.0
+            if dist > aggro {
+                nextMob.animState = .idle
+                world.replace(nextMob)
+                continue
+            }
+            let surface = dist - mob.radius - player.radius
+            if surface <= RaidMath.meleeReach {
+                nextMob.facing = RaidMath.facing(dx: player.x - mob.x, dz: player.z - mob.z)
+                nextMob.animState = .idle
+                world.replace(nextMob)
+                continue
+            }
+            let step = RaidMath.mobWalkSpeed * dt
+            let ux = (player.x - mob.x) / max(dist, 1e-6)
+            let uz = (player.z - mob.z) / max(dist, 1e-6)
+            var moved = RaidMath.moveWithBounds(
+                x: mob.x, z: mob.z,
+                dx: ux * step, dz: uz * step,
+                radius: mob.radius,
+                length: world.map.length,
+                width: world.map.width
+            )
+            moved = collideBoxes(x: moved.x, z: moved.z, radius: mob.radius)
+            nextMob.x = moved.x
+            nextMob.z = moved.z
+            nextMob.facing = RaidMath.facing(dx: ux, dz: uz)
+            nextMob.animState = .walk
+            world.replace(nextMob)
+        }
+    }
+
+    private func resolveMobMelee(now: TimeInterval) {
+        guard var player = world.selfPlayer, player.isDead == false, player.isPetrified == false else { return }
+        for mob in world.entities where mob.kind == .mob && mob.isDead == false && mob.isStunned == false {
+            guard RaidMath.circlesInMeleeReach(
+                x1: player.x, z1: player.z, r1: player.radius,
+                x2: mob.x, z2: mob.z, r2: mob.radius
+            ) else { continue }
+            let last = lastMeleeAt[mob.id] ?? 0
+            if now - last < RaidMath.meleeRoundSeconds { continue }
+            lastMeleeAt[mob.id] = now
+            let damage = mob.isBoss ? 18.0 : 6.0
+            let hp = max(0, (player.hp ?? 0) - damage)
+            player.hp = hp
+            append("\(mob.label) hits you for \(Int(damage)).")
+            if hp <= 0 {
+                player = player.withFlag(RaidFlag.dead, enabled: true)
+                player.animState = .death
+                player.hp = 0
+                append("You die.")
+            }
+        }
+        world.replace(player)
+    }
+
+    private func expireStun(now: TimeInterval) {
+        for (id, until) in stunUntil where now >= until {
+            stunUntil[id] = nil
+            guard var entity = world.entity(id: id) else { continue }
+            entity = entity.withFlag(RaidFlag.stunned, enabled: false)
+            if entity.animState == .stun { entity.animState = .idle }
+            world.replace(entity)
+        }
+        if var player = world.selfPlayer, player.isStunned, let until = stunUntil[player.id], now >= until {
+            player = player.withFlag(RaidFlag.stunned, enabled: false)
+            world.replace(player)
+        }
+    }
+
+    private func collideBoxes(x: Double, z: Double, radius: Double) -> (x: Double, z: Double) {
+        var px = x
+        var pz = z
+        for _ in 0..<3 {
+            for entity in world.entities where entity.isBox {
+                let resolved = RaidMath.resolveCircleBox(
+                    px: px, pz: pz, radius: radius,
+                    boxX: entity.x, boxZ: entity.z, halfExtent: entity.radius,
+                    length: world.map.length, width: world.map.width
+                )
+                px = resolved.x
+                pz = resolved.z
+            }
+        }
+        return (px, pz)
+    }
+
+    private func killMob(_ mob: inout RaidEntity) {
+        append("\(mob.label) is dead.")
+        let corpse = RaidEntity(
+            id: "corpse-\(mob.vnum ?? 0)",
+            kind: .corpse,
+            label: "corpse",
+            x: mob.x,
+            y: 0,
+            z: mob.z,
+            facing: mob.facing,
+            radius: RaidMath.corpseHalfExtent,
+            height: RaidMath.corpseHeight,
+            modelId: "corpse",
+            animState: .death,
+            flags: [],
+            vnum: mob.vnum
+        )
+        world.remove(id: mob.id)
+        world.replace(corpse)
+        if mob.isBoss {
+            append("The boss is down. You may leave.")
+        }
+    }
+
+    private func inReach(_ player: RaidEntity, _ entity: RaidEntity) -> Bool {
+        if entity.isBox {
+            return RaidMath.circleInMeleeReachOfBox(
+                px: player.x, pz: player.z, playerRadius: player.radius,
+                boxX: entity.x, boxZ: entity.z, halfExtent: entity.radius
+            )
+        }
+        return RaidMath.circlesInMeleeReach(
+            x1: player.x, z1: player.z, r1: player.radius,
+            x2: entity.x, z2: entity.z, r2: entity.radius
+        )
+    }
+
+    private func nearest(kind: RaidEntityKind, to player: RaidEntity) -> RaidEntity? {
+        world.entities
+            .filter { $0.kind == kind }
+            .min { lhs, rhs in
+                RaidMath.distance(x1: player.x, z1: player.z, x2: lhs.x, z2: lhs.z)
+                    < RaidMath.distance(x1: player.x, z1: player.z, x2: rhs.x, z2: rhs.z)
+            }
+    }
+
+    private func nearestInteractable(to player: RaidEntity) -> RaidEntity? {
+        world.entities
+            .filter { $0.kind == .item && ($0.isGettable || $0.isInteractive) && inReach(player, $0) }
+            .min { lhs, rhs in
+                RaidMath.distance(x1: player.x, z1: player.z, x2: lhs.x, z2: lhs.z)
+                    < RaidMath.distance(x1: player.x, z1: player.z, x2: rhs.x, z2: rhs.z)
+            }
+    }
+
+    private func append(_ line: String) {
+        log.append(line)
+        if log.count > 40 {
+            log.removeFirst(log.count - 40)
+        }
+    }
+}

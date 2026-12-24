@@ -1,0 +1,331 @@
+import Foundation
+
+/// Phase 1 raid constants and 2D floor-plane math from `DESIGN.md` and `PROTOCOL.md`.
+/// Distances are feet. Angles are radians (`0` faces `+x`, `π/2` faces `+z`).
+enum RaidMath {
+    static let playerRadius = 2.0
+    static let playerHeight = 6.0
+    static let itemHalfExtent = 1.0
+    static let itemSize = 2.0
+    static let meleeReach = 3.0
+    static let aoeRadius = 25.0
+    static let heightCap = 50.0
+    static let defaultMapLength = 1000.0
+    static let defaultMapWidth = 500.0
+    static let defaultTickHz = 25.0
+    static let walkSpeed = 24.0
+    static let mobWalkSpeed = 14.0
+    static let meleeRoundSeconds = 2.0
+    static let bossMinRadius = 6.0
+    static let npcDefaultRadius = 3.0
+    static let npcDefaultHeight = 5.0
+    static let bossDefaultHeight = 10.0
+    static let coinHeight = 1.0
+    static let fountainHeight = 3.0
+    static let corpseHeight = 1.0
+    static let corpseHalfExtent = 1.0
+
+    static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
+        Swift.min(Swift.max(value, lo), hi)
+    }
+
+    /// Keep a circular (or box half-extent) spawn fully inside the map.
+    static func clampSpawn(
+        x: Double,
+        z: Double,
+        radius: Double,
+        length: Double,
+        width: Double
+    ) -> (x: Double, z: Double) {
+        let r = Swift.max(radius, 0)
+        return (
+            clamp(x, min: r, max: length - r),
+            clamp(z, min: r, max: width - r)
+        )
+    }
+
+    static func clampHeight(_ y: Double) -> Double {
+        clamp(y, min: 0, max: heightCap)
+    }
+
+    static func clampColliderHeight(_ height: Double) -> Double {
+        clamp(height, min: 0.1, max: heightCap)
+    }
+
+    static func distance(x1: Double, z1: Double, x2: Double, z2: Double) -> Double {
+        hypot(x2 - x1, z2 - z1)
+    }
+
+    /// Surface gap between two circles. Negative when they overlap.
+    static func circleSurfaceDistance(
+        x1: Double, z1: Double, r1: Double,
+        x2: Double, z2: Double, r2: Double
+    ) -> Double {
+        distance(x1: x1, z1: z1, x2: x2, z2: z2) - r1 - r2
+    }
+
+    static func circlesInMeleeReach(
+        x1: Double, z1: Double, r1: Double,
+        x2: Double, z2: Double, r2: Double
+    ) -> Bool {
+        circleSurfaceDistance(x1: x1, z1: z1, r1: r1, x2: x2, z2: z2, r2: r2) <= meleeReach
+    }
+
+    /// Axis-aligned `2×2 ft` box centred at `(boxX, boxZ)`.
+    static func boxBounds(
+        x: Double,
+        z: Double,
+        halfExtent: Double = itemHalfExtent
+    ) -> (minX: Double, maxX: Double, minZ: Double, maxZ: Double) {
+        (x - halfExtent, x + halfExtent, z - halfExtent, z + halfExtent)
+    }
+
+    /// Distance from a point to the closest point on the box. Zero when inside.
+    static func pointToBoxDistance(
+        px: Double,
+        pz: Double,
+        boxX: Double,
+        boxZ: Double,
+        halfExtent: Double = itemHalfExtent
+    ) -> Double {
+        let bounds = boxBounds(x: boxX, z: boxZ, halfExtent: halfExtent)
+        let cx = clamp(px, min: bounds.minX, max: bounds.maxX)
+        let cz = clamp(pz, min: bounds.minZ, max: bounds.maxZ)
+        return distance(x1: px, z1: pz, x2: cx, z2: cz)
+    }
+
+    /// Player-circle to box surface gap, minus the player radius. Negative when overlapping.
+    static func circleToBoxSurfaceDistance(
+        px: Double,
+        pz: Double,
+        playerRadius: Double,
+        boxX: Double,
+        boxZ: Double,
+        halfExtent: Double = itemHalfExtent
+    ) -> Double {
+        pointToBoxDistance(px: px, pz: pz, boxX: boxX, boxZ: boxZ, halfExtent: halfExtent) - playerRadius
+    }
+
+    static func circleInMeleeReachOfBox(
+        px: Double,
+        pz: Double,
+        playerRadius: Double,
+        boxX: Double,
+        boxZ: Double,
+        halfExtent: Double = itemHalfExtent
+    ) -> Bool {
+        circleToBoxSurfaceDistance(
+            px: px, pz: pz, playerRadius: playerRadius,
+            boxX: boxX, boxZ: boxZ, halfExtent: halfExtent
+        ) <= meleeReach
+    }
+
+    static func circleOverlapsBox(
+        px: Double,
+        pz: Double,
+        radius: Double,
+        boxX: Double,
+        boxZ: Double,
+        halfExtent: Double = itemHalfExtent
+    ) -> Bool {
+        pointToBoxDistance(px: px, pz: pz, boxX: boxX, boxZ: boxZ, halfExtent: halfExtent) < radius
+    }
+
+    /// Push a circle out of a box, then re-clamp to the map.
+    static func resolveCircleBox(
+        px: Double,
+        pz: Double,
+        radius: Double,
+        boxX: Double,
+        boxZ: Double,
+        halfExtent: Double = itemHalfExtent,
+        length: Double,
+        width: Double
+    ) -> (x: Double, z: Double) {
+        let bounds = boxBounds(x: boxX, z: boxZ, halfExtent: halfExtent)
+        let closestX = clamp(px, min: bounds.minX, max: bounds.maxX)
+        let closestZ = clamp(pz, min: bounds.minZ, max: bounds.maxZ)
+        let dx = px - closestX
+        let dz = pz - closestZ
+        let dist = hypot(dx, dz)
+        if dist >= radius {
+            return clampSpawn(x: px, z: pz, radius: radius, length: length, width: width)
+        }
+
+        if dist > 1e-9 {
+            let push = (radius - dist) / dist
+            let pushed = clampSpawn(
+                x: px + dx * push,
+                z: pz + dz * push,
+                radius: radius,
+                length: length,
+                width: width
+            )
+            if circleOverlapsBox(
+                px: pushed.x, pz: pushed.z, radius: radius,
+                boxX: boxX, boxZ: boxZ, halfExtent: halfExtent
+            ) == false {
+                return pushed
+            }
+        }
+
+        // Centre is inside the box, or map clamping put the circle back into it.
+        // Exit through a face whose in-map result no longer overlaps.
+        let exits = [
+            (x: bounds.minX - radius, z: pz),
+            (x: bounds.maxX + radius, z: pz),
+            (x: px, z: bounds.minZ - radius),
+            (x: px, z: bounds.maxZ + radius)
+        ]
+        var best: (x: Double, z: Double)?
+        var bestDistance = Double.infinity
+        for exit in exits {
+            let clamped = clampSpawn(
+                x: exit.x, z: exit.z, radius: radius, length: length, width: width
+            )
+            if circleOverlapsBox(
+                px: clamped.x, pz: clamped.z, radius: radius,
+                boxX: boxX, boxZ: boxZ, halfExtent: halfExtent
+            ) {
+                continue
+            }
+            let moved = distance(x1: px, z1: pz, x2: clamped.x, z2: clamped.z)
+            if moved < bestDistance {
+                bestDistance = moved
+                best = clamped
+            }
+        }
+        if let best {
+            return best
+        }
+        return clampSpawn(x: px, z: pz, radius: radius, length: length, width: width)
+    }
+
+    /// Keep a mover inside the map after applying a displacement.
+    static func moveWithBounds(
+        x: Double,
+        z: Double,
+        dx: Double,
+        dz: Double,
+        radius: Double,
+        length: Double,
+        width: Double
+    ) -> (x: Double, z: Double) {
+        clampSpawn(x: x + dx, z: z + dz, radius: radius, length: length, width: width)
+    }
+
+    /// Player radius touches `START` when the centre is within `radius` of that point.
+    static func radiusTouchesStart(
+        px: Double,
+        pz: Double,
+        radius: Double,
+        startX: Double,
+        startZ: Double
+    ) -> Bool {
+        distance(x1: px, z1: pz, x2: startX, z2: startZ) <= radius + 1e-9
+    }
+
+    static func facing(dx: Double, dz: Double) -> Double {
+        atan2(dz, dx)
+    }
+
+    static func normalizeMove(dx: Double, dz: Double) -> (dx: Double, dz: Double) {
+        let clampedX = clamp(dx, min: -1, max: 1)
+        let clampedZ = clamp(dz, min: -1, max: 1)
+        let length = hypot(clampedX, clampedZ)
+        if length > 1 {
+            return (clampedX / length, clampedZ / length)
+        }
+        return (clampedX, clampedZ)
+    }
+
+    static func inAoERange(
+        x1: Double, z1: Double,
+        x2: Double, z2: Double,
+        radius: Double = aoeRadius
+    ) -> Bool {
+        distance(x1: x1, z1: z1, x2: x2, z2: z2) <= radius
+    }
+
+    /// Liang–Barsky / slab test. True when the closed segment hits the AABB.
+    static func segmentIntersectsBox(
+        x1: Double, z1: Double,
+        x2: Double, z2: Double,
+        boxX: Double, boxZ: Double,
+        halfExtent: Double = itemHalfExtent
+    ) -> Bool {
+        let bounds = boxBounds(x: boxX, z: boxZ, halfExtent: halfExtent)
+        var t0 = 0.0
+        var t1 = 1.0
+        let dx = x2 - x1
+        let dz = z2 - z1
+
+        func clip(p: Double, q: Double) -> Bool {
+            if abs(p) < 1e-12 {
+                return q >= 0
+            }
+            let r = q / p
+            if p < 0 {
+                if r > t1 { return false }
+                if r > t0 { t0 = r }
+            } else {
+                if r < t0 { return false }
+                if r < t1 { t1 = r }
+            }
+            return true
+        }
+
+        if clip(p: -dx, q: x1 - bounds.minX) == false { return false }
+        if clip(p: dx, q: bounds.maxX - x1) == false { return false }
+        if clip(p: -dz, q: z1 - bounds.minZ) == false { return false }
+        if clip(p: dz, q: bounds.maxZ - z1) == false { return false }
+        return t0 <= t1
+    }
+
+    /// Open segment from caster centre to target centre. Endpoint boxes that only
+    /// contain the caster or the target do not count as blockers.
+    static func hasLineOfSight(
+        fromX: Double,
+        fromZ: Double,
+        toX: Double,
+        toZ: Double,
+        blockers: [(x: Double, z: Double, halfExtent: Double)]
+    ) -> Bool {
+        for blocker in blockers {
+            let hits = segmentIntersectsBox(
+                x1: fromX, z1: fromZ,
+                x2: toX, z2: toZ,
+                boxX: blocker.x, boxZ: blocker.z,
+                halfExtent: blocker.halfExtent
+            )
+            if hits == false { continue }
+            let fromInside = pointToBoxDistance(
+                px: fromX, pz: fromZ,
+                boxX: blocker.x, boxZ: blocker.z,
+                halfExtent: blocker.halfExtent
+            ) <= 1e-9
+            let toInside = pointToBoxDistance(
+                px: toX, pz: toZ,
+                boxX: blocker.x, boxZ: blocker.z,
+                halfExtent: blocker.halfExtent
+            ) <= 1e-9
+            if fromInside || toInside { continue }
+            // Treat a graze that only touches an endpoint as clear: shrink the
+            // segment slightly so a box sitting on the target centre still blocks
+            // a third party, while the caster/target standing on a box edge does not.
+            let inset = 0.02
+            let dist = distance(x1: fromX, z1: fromZ, x2: toX, z2: toZ)
+            if dist < 1e-9 { return true }
+            let ux = (toX - fromX) / dist
+            let uz = (toZ - fromZ) / dist
+            let openHit = segmentIntersectsBox(
+                x1: fromX + ux * inset, z1: fromZ + uz * inset,
+                x2: toX - ux * inset, z2: toZ - uz * inset,
+                boxX: blocker.x, boxZ: blocker.z,
+                halfExtent: blocker.halfExtent
+            )
+            if openHit { return false }
+        }
+        return true
+    }
+}

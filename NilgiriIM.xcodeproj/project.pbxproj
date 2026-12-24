@@ -20,6 +20,19 @@
 		A1000000000000000000000C /* KeyboardPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001E /* KeyboardPreferences.swift */; };
 		A1000000000000000000000D /* ActionSlots.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000001F /* ActionSlots.swift */; };
 		A10000000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* Assets.xcassets */; };
+		A10000000000000000000081 /* RaidMath.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000091 /* RaidMath.swift */; };
+		A10000000000000000000082 /* RaidBlueprint.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000092 /* RaidBlueprint.swift */; };
+		A10000000000000000000083 /* RaidWorld.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000093 /* RaidWorld.swift */; };
+		A10000000000000000000084 /* RaidProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000094 /* RaidProtocol.swift */; };
+		A10000000000000000000085 /* RaidSandboxEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000095 /* RaidSandboxEngine.swift */; };
+		A10000000000000000000086 /* RaidWebSocketClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000096 /* RaidWebSocketClient.swift */; };
+		A10000000000000000000087 /* RaidSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000097 /* RaidSession.swift */; };
+		A10000000000000000000088 /* RaidSceneController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000098 /* RaidSceneController.swift */; };
+		A10000000000000000000089 /* RaidViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000099 /* RaidViewport.swift */; };
+		A1000000000000000000008A /* RaidView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000000000000000000009A /* RaidView.swift */; };
+		A100000000000000000000B1 /* RaidMathTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000C1 /* RaidMathTests.swift */; };
+		A100000000000000000000B2 /* RaidBlueprintTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000C2 /* RaidBlueprintTests.swift */; };
+		A100000000000000000000B3 /* RaidProtocolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000C3 /* RaidProtocolTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -39,6 +52,20 @@
 		A10000000000000000000017 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		A10000000000000000000018 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000019 /* NilgiriIM.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NilgiriIM.entitlements; sourceTree = "<group>"; };
+		A10000000000000000000091 /* RaidMath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidMath.swift; sourceTree = "<group>"; };
+		A10000000000000000000092 /* RaidBlueprint.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidBlueprint.swift; sourceTree = "<group>"; };
+		A10000000000000000000093 /* RaidWorld.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidWorld.swift; sourceTree = "<group>"; };
+		A10000000000000000000094 /* RaidProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidProtocol.swift; sourceTree = "<group>"; };
+		A10000000000000000000095 /* RaidSandboxEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidSandboxEngine.swift; sourceTree = "<group>"; };
+		A10000000000000000000096 /* RaidWebSocketClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidWebSocketClient.swift; sourceTree = "<group>"; };
+		A10000000000000000000097 /* RaidSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidSession.swift; sourceTree = "<group>"; };
+		A10000000000000000000098 /* RaidSceneController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidSceneController.swift; sourceTree = "<group>"; };
+		A10000000000000000000099 /* RaidViewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidViewport.swift; sourceTree = "<group>"; };
+		A1000000000000000000009A /* RaidView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidView.swift; sourceTree = "<group>"; };
+		A100000000000000000000C0 /* NilgiriIMTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NilgiriIMTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A100000000000000000000C1 /* RaidMathTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidMathTests.swift; sourceTree = "<group>"; };
+		A100000000000000000000C2 /* RaidBlueprintTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidBlueprintTests.swift; sourceTree = "<group>"; };
+		A100000000000000000000C3 /* RaidProtocolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidProtocolTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -56,6 +83,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000031 /* NilgiriIM */,
+				A100000000000000000000C4 /* NilgiriIMTests */,
 				A10000000000000000000032 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -75,6 +103,7 @@
 				A10000000000000000000016 /* PushRegistration.swift */,
 				A1000000000000000000001A /* Ansi.swift */,
 				A1000000000000000000001B /* SessionSecrets.swift */,
+				A10000000000000000000090 /* Raid */,
 				A10000000000000000000017 /* Assets.xcassets */,
 				A10000000000000000000018 /* Info.plist */,
 				A10000000000000000000019 /* NilgiriIM.entitlements */,
@@ -86,8 +115,36 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000010 /* NilgiriIM.app */,
+				A100000000000000000000C0 /* NilgiriIMTests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A10000000000000000000090 /* Raid */ = {
+			isa = PBXGroup;
+			children = (
+				A10000000000000000000091 /* RaidMath.swift */,
+				A10000000000000000000092 /* RaidBlueprint.swift */,
+				A10000000000000000000093 /* RaidWorld.swift */,
+				A10000000000000000000094 /* RaidProtocol.swift */,
+				A10000000000000000000095 /* RaidSandboxEngine.swift */,
+				A10000000000000000000096 /* RaidWebSocketClient.swift */,
+				A10000000000000000000097 /* RaidSession.swift */,
+				A10000000000000000000098 /* RaidSceneController.swift */,
+				A10000000000000000000099 /* RaidViewport.swift */,
+				A1000000000000000000009A /* RaidView.swift */,
+			);
+			path = Raid;
+			sourceTree = "<group>";
+		};
+		A100000000000000000000C4 /* NilgiriIMTests */ = {
+			isa = PBXGroup;
+			children = (
+				A100000000000000000000C1 /* RaidMathTests.swift */,
+				A100000000000000000000C2 /* RaidBlueprintTests.swift */,
+				A100000000000000000000C3 /* RaidProtocolTests.swift */,
+			);
+			path = NilgiriIMTests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -109,6 +166,24 @@
 			productName = NilgiriIM;
 			productReference = A10000000000000000000010 /* NilgiriIM.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A100000000000000000000B8 /* NilgiriIMTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A100000000000000000000B9 /* Build configuration list for PBXNativeTarget "NilgiriIMTests" */;
+			buildPhases = (
+				A100000000000000000000B0 /* Sources */,
+				A100000000000000000000B4 /* Frameworks */,
+				A100000000000000000000B5 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A100000000000000000000B7 /* PBXTargetDependency */,
+			);
+			name = NilgiriIMTests;
+			productName = NilgiriIMTests;
+			productReference = A100000000000000000000C0 /* NilgiriIMTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
 
@@ -134,6 +209,7 @@
 			projectRoot = "";
 			targets = (
 				A10000000000000000000040 /* NilgiriIM */,
+				A100000000000000000000B8 /* NilgiriIMTests */,
 			);
 		};
 /* End PBXProject section */
@@ -166,10 +242,68 @@
 				A10000000000000000000006 /* PushRegistration.swift in Sources */,
 				A10000000000000000000008 /* Ansi.swift in Sources */,
 				A10000000000000000000009 /* SessionSecrets.swift in Sources */,
+				A10000000000000000000081 /* RaidMath.swift in Sources */,
+				A10000000000000000000082 /* RaidBlueprint.swift in Sources */,
+				A10000000000000000000083 /* RaidWorld.swift in Sources */,
+				A10000000000000000000084 /* RaidProtocol.swift in Sources */,
+				A10000000000000000000085 /* RaidSandboxEngine.swift in Sources */,
+				A10000000000000000000086 /* RaidWebSocketClient.swift in Sources */,
+				A10000000000000000000087 /* RaidSession.swift in Sources */,
+				A10000000000000000000088 /* RaidSceneController.swift in Sources */,
+				A10000000000000000000089 /* RaidViewport.swift in Sources */,
+				A1000000000000000000008A /* RaidView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A100000000000000000000B0 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A100000000000000000000B1 /* RaidMathTests.swift in Sources */,
+				A100000000000000000000B2 /* RaidBlueprintTests.swift in Sources */,
+				A100000000000000000000B3 /* RaidProtocolTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A100000000000000000000B4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXResourcesBuildPhase section */
+		A100000000000000000000B5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXContainerItemProxy section */
+		A100000000000000000000B6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000040;
+			remoteInfo = NilgiriIM;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		A100000000000000000000B7 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000040 /* NilgiriIM */;
+			targetProxy = A100000000000000000000B6 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A10000000000000000000070 /* Debug */ = {
@@ -324,6 +458,42 @@
 			};
 			name = Release;
 		};
+		A100000000000000000000BA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 15;
+				DEVELOPMENT_TEAM = GSBDVQJ47C;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.3;
+				PRODUCT_BUNDLE_IDENTIFIER = net.nilgiri.imclient.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NilgiriIM.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/NilgiriIM";
+			};
+			name = Debug;
+		};
+		A100000000000000000000BB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 15;
+				DEVELOPMENT_TEAM = GSBDVQJ47C;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.3;
+				PRODUCT_BUNDLE_IDENTIFIER = net.nilgiri.imclient.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/NilgiriIM.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/NilgiriIM";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -341,6 +511,15 @@
 			buildConfigurations = (
 				A10000000000000000000072 /* Debug */,
 				A10000000000000000000073 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A100000000000000000000B9 /* Build configuration list for PBXNativeTarget "NilgiriIMTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A100000000000000000000BA /* Debug */,
+				A100000000000000000000BB /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
