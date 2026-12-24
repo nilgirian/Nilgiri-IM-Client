@@ -22,10 +22,10 @@ final class RaidSceneController: NSObject {
     private var northWall: SCNNode?
     private lazy var hexFloorTexture = makeHexFloorTexture()
     private lazy var brickWallTexture = makeBrickWallTexture()
-    /// Rasterized floating-label bitmaps keyed by the displayed string.
+    /// Rasterized floating-label bitmaps keyed by text plus the flash flag.
     private var labelImageCache: [String: UIImage] = [:]
-    /// Last label text applied to each entity, so geometry rebuilds only on change.
-    private var appliedLabelTexts: [String: String] = [:]
+    /// Last label appearance applied to each entity, so geometry rebuilds only on change.
+    private var appliedLabelKeys: [String: String] = [:]
     /// Twice the old `SCNText` world height (`6 pt × 0.35 ≈ 2.1 ft`).
     private static let labelWorldHeight: CGFloat = 4.4
     /// Gap between the top of the body and the bottom of the 2× label plane.
@@ -49,6 +49,7 @@ final class RaidSceneController: NSObject {
 
     func apply(world: RaidWorld) {
         selfId = world.selfId
+        let now = Date().timeIntervalSince1970
         if world.map.length != mapLength || world.map.width != mapWidth || worldRoot.childNode(withName: "floor", recursively: false) == nil {
             mapLength = world.map.length
             mapWidth = world.map.width
@@ -63,13 +64,13 @@ final class RaidSceneController: NSObject {
                 entityNodes[entity.id] = node
                 worldRoot.addChildNode(node)
             }
-            update(node: node, entity: entity)
+            update(node: node, entity: entity, flashing: world.isAttackFlashing(entity.id, now: now))
         }
         for (id, node) in entityNodes where seen.contains(id) == false {
             node.removeFromParentNode()
             entityNodes[id] = nil
             bodyKeys[id] = nil
-            appliedLabelTexts[id] = nil
+            appliedLabelKeys[id] = nil
         }
 
         if let targeted = world.targetedId, let entity = world.entity(id: targeted) {
@@ -513,15 +514,15 @@ final class RaidSceneController: NSObject {
         let body = SCNNode()
         body.name = "body"
         root.addChildNode(body)
-        let label = makeLabel(entity.label)
+        let label = makeLabel(entity.label, flashing: false)
         label.name = "label"
         root.addChildNode(label)
-        appliedLabelTexts[entity.id] = entity.label
+        appliedLabelKeys[entity.id] = labelCacheKey(text: entity.label, flashing: false)
         applyGeometry(body: body, entity: entity)
         return root
     }
 
-    private func update(node: SCNNode, entity: RaidEntity) {
+    private func update(node: SCNNode, entity: RaidEntity, flashing: Bool) {
         node.position = SCNVector3(Float(entity.x), Float(entity.y), Float(entity.z))
         // Local +X must land on world `(cos(facing), 0, sin(facing))`.
         node.eulerAngles.y = Float(RaidMath.sceneKitYaw(facing: entity.facing))
@@ -530,9 +531,10 @@ final class RaidSceneController: NSObject {
             tint(body: body, entity: entity)
         }
         if let label = node.childNode(withName: "label", recursively: false) {
-            if appliedLabelTexts[entity.id] != entity.label {
-                applyLabel(label, text: entity.label)
-                appliedLabelTexts[entity.id] = entity.label
+            let key = labelCacheKey(text: entity.label, flashing: flashing)
+            if appliedLabelKeys[entity.id] != key {
+                applyLabel(label, text: entity.label, flashing: flashing)
+                appliedLabelKeys[entity.id] = key
             }
             // Plane pivot is the centre, so lift by half the 2× height plus clearance.
             let labelY = Float(entity.height) + Self.labelClearance + Float(Self.labelWorldHeight / 2)
@@ -635,16 +637,20 @@ final class RaidSceneController: NSObject {
         return mesh.makeGeometry()
     }
 
-    private func makeLabel(_ text: String) -> SCNNode {
+    private func makeLabel(_ text: String, flashing: Bool) -> SCNNode {
         let node = SCNNode()
         node.constraints = [SCNBillboardConstraint()]
-        applyLabel(node, text: text)
+        applyLabel(node, text: text, flashing: flashing)
         return node
     }
 
+    private func labelCacheKey(text: String, flashing: Bool) -> String {
+        flashing ? "flash:\(text)" : text
+    }
+
     /// Billboarded plane sized to the cached high-DPI outlined label image.
-    private func applyLabel(_ node: SCNNode, text: String) {
-        let image = cachedLabelImage(text)
+    private func applyLabel(_ node: SCNNode, text: String, flashing: Bool) {
+        let image = cachedLabelImage(text, flashing: flashing)
         let aspect = image.size.width / max(image.size.height, 1)
         let height = Self.labelWorldHeight
         let width = height * aspect
@@ -669,15 +675,19 @@ final class RaidSceneController: NSObject {
         node.renderingOrder = 10
     }
 
-    /// White bold text with a crisp black CoreText stroke on a transparent bitmap.
-    private func cachedLabelImage(_ text: String) -> UIImage {
-        if let cached = labelImageCache[text] {
+    /// Bold outlined text: white by default, light-red while the attacker flash is active.
+    private func cachedLabelImage(_ text: String, flashing: Bool) -> UIImage {
+        let key = labelCacheKey(text: text, flashing: flashing)
+        if let cached = labelImageCache[key] {
             return cached
         }
         let font = UIFont.systemFont(ofSize: 72, weight: .bold)
+        let fill = flashing
+            ? UIColor(red: 1.0, green: 0.48, blue: 0.48, alpha: 1)
+            : UIColor.white
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: UIColor.white,
+            .foregroundColor: fill,
             .strokeColor: UIColor.black,
             .strokeWidth: -8.0
         ]
@@ -695,7 +705,7 @@ final class RaidSceneController: NSObject {
         let image = renderer.image { _ in
             attributed.draw(at: CGPoint(x: padding, y: padding))
         }
-        labelImageCache[text] = image
+        labelImageCache[key] = image
         return image
     }
 

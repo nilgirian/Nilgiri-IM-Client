@@ -95,9 +95,30 @@ struct RaidWorld: Equatable {
     var entities: [RaidEntity]
     var targetedId: String?
     var aoeVisual: RaidAoEVisual?
+    /// Attacker id → wall-clock time when the light-red nameplate flash ends.
+    var attackFlashUntil: [String: TimeInterval] = [:]
+
+    /// Nameplate flash duration after another character hits the local player.
+    static let attackFlashDuration: TimeInterval = 0.25
 
     var selfPlayer: RaidEntity? {
         entities.first { $0.id == selfId }
+    }
+
+    func isAttackFlashing(_ id: String, now: TimeInterval) -> Bool {
+        (attackFlashUntil[id] ?? 0) > now
+    }
+
+    mutating func flashAttacker(_ id: String, now: TimeInterval) {
+        guard id != selfId else { return }
+        attackFlashUntil[id] = now + Self.attackFlashDuration
+    }
+
+    mutating func expireAttackFlashes(now: TimeInterval) {
+        let next = attackFlashUntil.filter { $0.value > now }
+        if next != attackFlashUntil {
+            attackFlashUntil = next
+        }
     }
 
     var bossAlive: Bool {
@@ -236,7 +257,8 @@ struct RaidWorld: Equatable {
             tick: 0,
             entities: entities,
             targetedId: nil,
-            aoeVisual: nil
+            aoeVisual: nil,
+            attackFlashUntil: [:]
         )
     }
 

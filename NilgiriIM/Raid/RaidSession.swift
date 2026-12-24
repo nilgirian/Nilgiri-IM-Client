@@ -435,14 +435,15 @@ final class RaidSession: ObservableObject {
                 tick: 0,
                 entities: message.entities.map { $0.asEntity() },
                 targetedId: nil,
-                aoeVisual: nil
+                aoeVisual: nil,
+                attackFlashUntil: [:]
             )
             status = "Live · room \(message.roomId)"
             steerFacing = world.selfPlayer?.facing ?? 0
             appendLog("Raid started.")
         case .stateTick(let message):
             world.tick = message.tick
-            mergeTick(message.entities.map { $0.asEntity() })
+            mergeTick(message.entities.map { $0.asEntity() }, now: Date().timeIntervalSince1970)
         case .event(let message):
             handleEvent(message)
         case .text(let message):
@@ -459,7 +460,9 @@ final class RaidSession: ObservableObject {
         }
     }
 
-    private func mergeTick(_ incoming: [RaidEntity]) {
+    private func mergeTick(_ incoming: [RaidEntity], now: TimeInterval) {
+        let previous = Dictionary(uniqueKeysWithValues: world.entities.map { ($0.id, $0) })
+        let previousSelfHp = world.selfPlayer?.hp
         var next = world.entities
         let ids = Set(incoming.map(\.id))
         next.removeAll { ids.contains($0.id) == false }
@@ -478,11 +481,57 @@ final class RaidSession: ObservableObject {
             player.facing = steerFacing
             world.replace(player)
         }
+        noteLiveAttacks(previous: previous, previousSelfHp: previousSelfHp, now: now)
+        world.expireAttackFlashes(now: now)
+    }
+
+    /// Flash another character who just entered `.attack` / `.cast` against the local player.
+    private func noteLiveAttacks(
+        previous: [String: RaidEntity],
+        previousSelfHp: Double?,
+        now: TimeInterval
+    ) {
+        guard let player = world.selfPlayer else { return }
+        let hpDropped = (previousSelfHp ?? player.hp ?? 0) > (player.hp ?? 0) + 1e-9
+        for entity in world.entities where entity.id != world.selfId {
+            let prior = previous[entity.id]
+            let enteredAttack = entity.animState == .attack && prior?.animState != .attack
+            let enteredCast = entity.animState == .cast && prior?.animState != .cast
+            guard enteredAttack || enteredCast else { continue }
+            let facingSelf = RaidMath.isFacing(
+                fromX: entity.x, fromZ: entity.z, facing: entity.facing,
+                targetX: player.x, targetZ: player.z
+            )
+            let inMelee = RaidMath.circlesInMeleeReach(
+                x1: player.x, z1: player.z, r1: player.radius,
+                x2: entity.x, z2: entity.z, r2: entity.radius
+            )
+            if facingSelf || inMelee || hpDropped {
+                world.flashAttacker(entity.id, now: now)
+            }
+        }
+    }
+
+    private func flashAttackerIfHittingSelf(_ event: RaidEventMessage, now: TimeInterval) {
+        guard let sourceId = event.sourceId, sourceId != world.selfId else { return }
+        let hitSelf = event.targetId == world.selfId
+            || event.playerId == world.selfId
+            || (event.hitIds?.contains(world.selfId) == true)
+        if hitSelf {
+            world.flashAttacker(sourceId, now: now)
+        }
     }
 
     private func handleEvent(_ event: RaidEventMessage) {
+        let now = Date().timeIntervalSince1970
         switch event.kind {
+        case "combat_result", "spell_result":
+            flashAttackerIfHittingSelf(event, now: now)
+            if let message = event.message {
+                appendLog(message)
+            }
         case "spell_aoe":
+            flashAttackerIfHittingSelf(event, now: now)
             if let sourceId = event.sourceId, let source = world.entity(id: sourceId) {
                 world.aoeVisual = RaidAoEVisual(
                     sourceId: sourceId,
@@ -588,6 +637,7 @@ final class RaidSession: ObservableObject {
             world.aoeVisual = visual.remaining > 0 ? visual : nil
         }
         if mode == .live {
+            world.expireAttackFlashes(now: Date().timeIntervalSince1970)
             sendLiveMoveIfNeeded()
         }
     }

@@ -636,6 +636,46 @@ final class RaidMathTests: XCTestCase {
         assertHexAndBrickSizes(mapLength: 240, mapWidth: 180, wallHeight: 36)
     }
 
+    func testSandboxMobAttackFlashesNameplateForQuarterSecond() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        let mobId = "mob-3062"
+        engine.setFacing(0)
+        engine.setMove(dx: 1, dz: 0)
+
+        var now: TimeInterval = 1_000
+        var flashedAt: TimeInterval?
+        for _ in 0..<2_000 {
+            engine.tick(dt: 0.05, now: now)
+            if engine.world.attackFlashUntil[mobId] != nil {
+                flashedAt = now
+                break
+            }
+            now += 0.05
+        }
+
+        XCTAssertNotNil(flashedAt, "fido should reach melee and attack the player")
+        let attackNow = flashedAt ?? now
+        XCTAssertEqual(
+            engine.world.attackFlashUntil[mobId] ?? -1,
+            attackNow + RaidWorld.attackFlashDuration,
+            accuracy: 1e-9
+        )
+        XCTAssertTrue(engine.world.isAttackFlashing(mobId, now: attackNow))
+        XCTAssertEqual(RaidWorld.attackFlashDuration, 0.25, accuracy: 1e-12)
+
+        engine.tick(dt: 0.24, now: attackNow + 0.24)
+        XCTAssertEqual(
+            engine.world.attackFlashUntil[mobId] ?? -1,
+            attackNow + 0.25,
+            accuracy: 1e-9
+        )
+        XCTAssertTrue(engine.world.isAttackFlashing(mobId, now: attackNow + 0.24))
+
+        engine.tick(dt: 0.01, now: attackNow + 0.25)
+        XCTAssertNil(engine.world.attackFlashUntil[mobId])
+        XCTAssertFalse(engine.world.isAttackFlashing(mobId, now: attackNow + 0.25))
+    }
+
     func testSandboxStrafeMovesWithoutChangingFacing() {
         let engine = RaidSandboxEngine(playerName: "Nilgirian")
         let start = engine.world.selfPlayer
