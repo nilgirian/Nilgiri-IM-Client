@@ -179,6 +179,7 @@ struct RaidBlueprint: Equatable {
 enum RaidCatalog {
     struct ItemInfo {
         var label: String
+        var keyword: String
         var gettable: Bool
         var interactive: Bool
         var height: Double
@@ -198,11 +199,32 @@ enum RaidCatalog {
     static func item(_ vnum: Int) -> ItemInfo {
         switch vnum {
         case 21:
-            return ItemInfo(label: "coin", gettable: true, interactive: false, height: RaidMath.coinHeight, modelId: "item_coin")
+            return ItemInfo(
+                label: "a gold coin",
+                keyword: "coin",
+                gettable: true,
+                interactive: false,
+                height: RaidMath.coinHeight,
+                modelId: "item_coin"
+            )
         case 3033:
-            return ItemInfo(label: "fountain", gettable: false, interactive: true, height: RaidMath.fountainHeight, modelId: "item_fountain")
+            return ItemInfo(
+                label: "a marble fountain",
+                keyword: "fountain",
+                gettable: false,
+                interactive: true,
+                height: RaidMath.fountainHeight,
+                modelId: "item_fountain"
+            )
         default:
-            return ItemInfo(label: "item", gettable: false, interactive: false, height: 1, modelId: "item_generic")
+            return ItemInfo(
+                label: "item",
+                keyword: "item",
+                gettable: false,
+                interactive: false,
+                height: 1,
+                modelId: "item_generic"
+            )
         }
     }
 

@@ -766,10 +766,12 @@ final class RaidSceneController: NSObject {
                 ? UIColor(red: 0.55, green: 0.2, blue: 0.55, alpha: 1)
                 : UIColor(red: 0.75, green: 0.45, blue: 0.2, alpha: 1)
         case .item:
-            if entity.label == "coin" {
+            let keyword = entity.targetKeyword.lowercased()
+            let label = entity.label.lowercased()
+            if keyword == "coin" || label.contains("coin") {
                 return UIColor(red: 0.9, green: 0.75, blue: 0.2, alpha: 1)
             }
-            if entity.label == "fountain" {
+            if keyword == "fountain" || label.contains("fountain") {
                 return UIColor(red: 0.3, green: 0.55, blue: 0.85, alpha: 1)
             }
             return UIColor(white: 0.6, alpha: 1)
@@ -805,10 +807,12 @@ final class RaidSceneController: NSObject {
         return node
     }
 
-    /// NPC/mob (and mob corpse) plates use the short description wrapped at 12 characters.
-    /// Players and items stay single-line.
+    /// NPC/mob, mob corpse, and item plates use the short description wrapped at 12 characters.
+    /// Players stay single-line.
     private func nameplateText(for entity: RaidEntity) -> String {
-        if entity.kind == .mob || (entity.kind == .corpse && entity.isPlayerCorpse == false) {
+        if entity.kind == .mob
+            || entity.kind == .item
+            || (entity.kind == .corpse && entity.isPlayerCorpse == false) {
             return RaidMath.wrapNameplate(entity.label).joined(separator: "\n")
         }
         return entity.label

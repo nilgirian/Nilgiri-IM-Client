@@ -542,7 +542,7 @@ final class RaidSandboxEngine {
             return
         }
         if verb == "drink" {
-            if let fountain = world.entities.first(where: { $0.label == "fountain" }) {
+            if let fountain = world.entities.first(where: { $0.kind == .item && $0.matchesCommandName("fountain") }) {
                 var mutable = player
                 use(player: &mutable, targetId: fountain.id, verb: "drink", now: now)
                 world.replace(mutable)
@@ -552,7 +552,7 @@ final class RaidSandboxEngine {
             return
         }
         if verb == "loot" || verb == "get" || lower.contains("corpse") {
-            if lower.contains("coin"), let coin = world.entities.first(where: { $0.label == "coin" }) {
+            if lower.contains("coin"), let coin = world.entities.first(where: { $0.kind == .item && $0.matchesCommandName("coin") }) {
                 pickup(player: player, targetId: coin.id, now: now)
                 return
             }

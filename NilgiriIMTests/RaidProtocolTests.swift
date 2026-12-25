@@ -124,6 +124,35 @@ final class RaidProtocolTests: XCTestCase {
         XCTAssertEqual(message.entities[0].asEntity().targetKeyword, "fido")
     }
 
+    func testItemKeywordDecodesWhenPresent() throws {
+        let json = """
+        {
+          "type": "state_tick",
+          "raid_id": "raid-1202-1",
+          "tick": 1,
+          "t": 1,
+          "entities": [
+            {
+              "id": "item-21",
+              "kind": "item",
+              "label": "a gold coin",
+              "keyword": "coin",
+              "x": 250.0,
+              "z": 125.0,
+              "radius": 1.0,
+              "height": 1.0
+            }
+          ]
+        }
+        """
+        guard case .stateTick(let message) = try RaidWire.decodeInbound(json) else {
+            return XCTFail("expected state_tick")
+        }
+        XCTAssertEqual(message.entities[0].label, "a gold coin")
+        XCTAssertEqual(message.entities[0].keyword, "coin")
+        XCTAssertEqual(message.entities[0].asEntity().targetKeyword, "coin")
+    }
+
     func testStateTickEventTextEndAndPong() throws {
         let tick = """
         {"type":"state_tick","raid_id":"raid-1202-1","tick":42,"t":1735030000123,"entities":[]}

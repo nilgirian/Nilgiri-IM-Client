@@ -634,6 +634,19 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(RaidMath.wrapNameplate(fido?.label ?? ""), ["the beastly", "fido"])
         XCTAssertEqual(ActionShortcut.command(text: "hit", target: fido?.targetKeyword), "hit fido")
         XCTAssertEqual(ActionShortcut.command(text: "kick", target: spider?.targetKeyword), "kick spider")
+
+        let coin = world.entity(id: "item-21")
+        let fountain = world.entity(id: "item-3033")
+        XCTAssertEqual(coin?.label, "a gold coin")
+        XCTAssertEqual(coin?.keyword, "coin")
+        XCTAssertEqual(coin?.targetKeyword, "coin")
+        XCTAssertEqual(fountain?.label, "a marble fountain")
+        XCTAssertEqual(fountain?.keyword, "fountain")
+        XCTAssertEqual(fountain?.targetKeyword, "fountain")
+        XCTAssertEqual(RaidMath.wrapNameplate(coin?.label ?? ""), ["a gold coin"])
+        XCTAssertEqual(RaidMath.wrapNameplate(fountain?.label ?? ""), ["a marble", "fountain"])
+        XCTAssertEqual(ActionShortcut.command(text: "get", target: coin?.targetKeyword), "get coin")
+        XCTAssertEqual(ActionShortcut.command(text: "drink", target: fountain?.targetKeyword), "drink fountain")
     }
 
     func testSandboxHealUpdatesManaAndArbitraryCommandsEnterTheRaid() {
@@ -952,7 +965,7 @@ final class RaidMathTests: XCTestCase {
             RaidMath.facing(dx: coin.x - (player?.x ?? 0), dz: coin.z - (player?.z ?? 0))
         )
         engine.hotButton("loot", now: now)
-        XCTAssertTrue(engine.log.contains { $0.contains("You pick up coin") }, "loot reach should work against the coin")
+        XCTAssertTrue(engine.log.contains { $0.contains("You pick up a gold coin") }, "loot reach should work against the coin")
     }
 
     func testSandboxMobsChasingPlayerDoNotOverlap() {
@@ -1082,7 +1095,7 @@ final class RaidMathTests: XCTestCase {
             )
         )
         engine.command("drink", now: now)
-        XCTAssertTrue(engine.log.contains { $0.contains("You drink fountain") })
+        XCTAssertTrue(engine.log.contains { $0.contains("You drink a marble fountain") })
     }
 
     func testFightRoundCadenceConstantsMatchNeoNilgiriPulse() {
@@ -1125,17 +1138,17 @@ final class RaidMathTests: XCTestCase {
         faceFountain(engine, now: now)
 
         engine.command("drink", now: now)
-        XCTAssertEqual(engine.log.filter { $0.contains("You drink fountain") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0.contains("You drink a marble fountain") }.count, 1)
 
         engine.command("drink", now: now + RaidMath.actionCadenceInterval - 0.001)
         engine.tap(entityId: "item-3033", now: now + 0.3)
         engine.hotButton("use", now: now + 0.5)
-        XCTAssertEqual(engine.log.filter { $0.contains("You drink fountain") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0.contains("You drink a marble fountain") }.count, 1)
         XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
 
         now += RaidMath.actionCadenceInterval
         engine.command("drink", now: now)
-        XCTAssertEqual(engine.log.filter { $0.contains("You drink fountain") }.count, 2)
+        XCTAssertEqual(engine.log.filter { $0.contains("You drink a marble fountain") }.count, 2)
     }
 
     func testSandboxKickAppliesThreeRoundActionLag() {

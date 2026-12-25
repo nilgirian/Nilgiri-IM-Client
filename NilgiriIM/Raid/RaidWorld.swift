@@ -268,7 +268,7 @@ struct RaidWorld: Equatable {
                     id: "item-\(item.vnum)",
                     kind: .item,
                     label: info.label,
-                    keyword: info.label,
+                    keyword: info.keyword,
                     x: spawn.x,
                     y: 0,
                     z: spawn.z,
