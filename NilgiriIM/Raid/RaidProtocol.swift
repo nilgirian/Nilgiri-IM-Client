@@ -24,6 +24,7 @@ struct RaidEntityDTO: Codable, Equatable {
     var id: String
     var kind: String
     var label: String
+    var keyword: String?
     var x: Double
     var y: Double
     var z: Double
@@ -42,7 +43,7 @@ struct RaidEntityDTO: Codable, Equatable {
     var vnum: Int?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, label, x, y, z, facing, radius, height, flags, hp, mana, mv, vnum
+        case id, kind, label, keyword, x, y, z, facing, radius, height, flags, hp, mana, mv, vnum
         case modelId = "model_id"
         case animState = "anim_state"
         case maxHp = "max_hp"
@@ -54,6 +55,7 @@ struct RaidEntityDTO: Codable, Equatable {
         id: String,
         kind: String,
         label: String,
+        keyword: String? = nil,
         x: Double,
         y: Double,
         z: Double,
@@ -74,6 +76,7 @@ struct RaidEntityDTO: Codable, Equatable {
         self.id = id
         self.kind = kind
         self.label = label
+        self.keyword = keyword
         self.x = x
         self.y = y
         self.z = z
@@ -97,6 +100,7 @@ struct RaidEntityDTO: Codable, Equatable {
         id = try container.decode(String.self, forKey: .id)
         kind = try container.decode(String.self, forKey: .kind)
         label = try container.decodeIfPresent(String.self, forKey: .label) ?? ""
+        keyword = try container.decodeIfPresent(String.self, forKey: .keyword)
         x = try container.decode(Double.self, forKey: .x)
         y = try container.decodeIfPresent(Double.self, forKey: .y) ?? 0
         z = try container.decode(Double.self, forKey: .z)
@@ -120,6 +124,7 @@ struct RaidEntityDTO: Codable, Equatable {
             id: id,
             kind: RaidEntityKind(rawValue: kind) ?? .obstacle,
             label: label,
+            keyword: keyword,
             x: x,
             y: RaidMath.clampHeight(y),
             z: z,
@@ -144,6 +149,7 @@ struct RaidEntityDTO: Codable, Equatable {
             id: entity.id,
             kind: entity.kind.rawValue,
             label: entity.label,
+            keyword: entity.keyword,
             x: entity.x,
             y: entity.y,
             z: entity.z,

@@ -78,12 +78,14 @@ struct RaidView: View {
         )
     }
 
-    /// Raid equivalent of the transcript hilite: the targeted entity's label.
+    /// Raid equivalent of the transcript hilite: the targeted entity's keyword.
+    /// Falls back to the last word of the short description so `hit` / `kick`
+    /// still append `fido` / `spider` instead of a multi-word nameplate.
     private var raidTargetName: String? {
         guard let id = raid.world.targetedId, let entity = raid.world.entity(id: id) else {
             return nil
         }
-        return entity.label
+        return entity.targetKeyword
     }
 
     /// Active camera look heading. North is the fixed START→boss spawn heading.

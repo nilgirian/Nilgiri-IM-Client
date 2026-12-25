@@ -179,6 +179,7 @@ struct RaidBlueprint: Equatable {
 enum RaidCatalog {
     struct ItemInfo {
         var label: String
+        var keyword: String
         var gettable: Bool
         var interactive: Bool
         var height: Double
@@ -187,6 +188,7 @@ enum RaidCatalog {
 
     struct MobInfo {
         var label: String
+        var keyword: String
         var radius: Double
         var height: Double
         var hp: Double
@@ -197,24 +199,62 @@ enum RaidCatalog {
     static func item(_ vnum: Int) -> ItemInfo {
         switch vnum {
         case 21:
-            return ItemInfo(label: "coin", gettable: true, interactive: false, height: RaidMath.coinHeight, modelId: "item_coin")
+            return ItemInfo(
+                label: "a gold coin",
+                keyword: "coin",
+                gettable: true,
+                interactive: false,
+                height: RaidMath.coinHeight,
+                modelId: "item_coin"
+            )
         case 3033:
-            return ItemInfo(label: "fountain", gettable: false, interactive: true, height: RaidMath.fountainHeight, modelId: "item_fountain")
+            return ItemInfo(
+                label: "a marble fountain",
+                keyword: "fountain",
+                gettable: false,
+                interactive: true,
+                height: RaidMath.fountainHeight,
+                modelId: "item_fountain"
+            )
         default:
-            return ItemInfo(label: "item", gettable: false, interactive: false, height: 1, modelId: "item_generic")
+            return ItemInfo(
+                label: "item",
+                keyword: "item",
+                gettable: false,
+                interactive: false,
+                height: 1,
+                modelId: "item_generic"
+            )
         }
     }
 
     static func mob(_ vnum: Int, boss: Bool) -> MobInfo {
         switch vnum {
         case 3062:
-            return MobInfo(label: "fido", radius: 3, height: 5, hp: 40, modelId: "npc_fido", boss: false)
+            return MobInfo(
+                label: "the beastly fido",
+                keyword: "fido",
+                radius: 3,
+                height: 5,
+                hp: 40,
+                modelId: "npc_fido",
+                boss: false
+            )
         case 16004:
-            return MobInfo(label: "spider", radius: 6, height: 10, hp: 500, modelId: "boss_spider", boss: true)
+            return MobInfo(
+                label: "the giant spider",
+                keyword: "spider",
+                radius: 6,
+                height: 10,
+                hp: 500,
+                modelId: "boss_spider",
+                boss: true
+            )
         default:
             if boss {
                 return MobInfo(
                     label: "boss",
+                    keyword: "boss",
                     radius: RaidMath.bossMinRadius,
                     height: RaidMath.bossDefaultHeight,
                     hp: 200,
@@ -224,6 +264,7 @@ enum RaidCatalog {
             }
             return MobInfo(
                 label: "mob",
+                keyword: "mob",
                 radius: RaidMath.npcDefaultRadius,
                 height: RaidMath.npcDefaultHeight,
                 hp: 40,

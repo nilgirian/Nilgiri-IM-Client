@@ -542,7 +542,7 @@ final class RaidSandboxEngine {
             return
         }
         if verb == "drink" {
-            if let fountain = world.entities.first(where: { $0.label == "fountain" }) {
+            if let fountain = world.entities.first(where: { $0.kind == .item && $0.matchesCommandName("fountain") }) {
                 var mutable = player
                 use(player: &mutable, targetId: fountain.id, verb: "drink", now: now)
                 world.replace(mutable)
@@ -552,7 +552,7 @@ final class RaidSandboxEngine {
             return
         }
         if verb == "loot" || verb == "get" || lower.contains("corpse") {
-            if lower.contains("coin"), let coin = world.entities.first(where: { $0.label == "coin" }) {
+            if lower.contains("coin"), let coin = world.entities.first(where: { $0.kind == .item && $0.matchesCommandName("coin") }) {
                 pickup(player: player, targetId: coin.id, now: now)
                 return
             }
@@ -616,7 +616,7 @@ final class RaidSandboxEngine {
             }
         } else {
             mob = world.entities.first {
-                $0.kind == .mob && $0.isDead == false && $0.label.lowercased() == name
+                $0.kind == .mob && $0.isDead == false && $0.matchesCommandName(name)
             }
         }
         guard let mob, mob.kind == .mob else {
@@ -639,7 +639,7 @@ final class RaidSandboxEngine {
 
     private func lookAround(player: RaidEntity, rest: String) {
         if rest.isEmpty == false {
-            if let entity = world.entities.first(where: { $0.label.lowercased() == rest }) {
+            if let entity = world.entities.first(where: { $0.matchesCommandName(rest) }) {
                 append("You look at \(entity.label).")
                 return
             }
@@ -858,6 +858,7 @@ final class RaidSandboxEngine {
             id: "corpse-\(mob.vnum ?? 0)",
             kind: .corpse,
             label: "corpse",
+            keyword: mob.keyword,
             x: mob.x,
             y: 0,
             z: mob.z,

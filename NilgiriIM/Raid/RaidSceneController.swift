@@ -28,8 +28,8 @@ final class RaidSceneController: NSObject {
     private var labelImageCache: [String: UIImage] = [:]
     /// Last label appearance applied to each entity, so geometry rebuilds only on change.
     private var appliedLabelKeys: [String: String] = [:]
-    /// Twice the old `SCNText` world height (`6 pt × 0.35 ≈ 2.1 ft`).
-    private static let labelWorldHeight: CGFloat = 4.4
+    /// Twice the old `SCNText` world height (`6 pt × 0.35 ≈ 2.1 ft`). One nameplate line.
+    private static let labelLineWorldHeight: CGFloat = 4.4
     /// Gap between the top of the body and the bottom of the 2× label plane.
     private static let labelClearance: Float = 0.5
 
@@ -650,10 +650,11 @@ final class RaidSceneController: NSObject {
         let body = SCNNode()
         body.name = "body"
         root.addChildNode(body)
-        let label = makeLabel(entity.label, flashing: false)
+        let plate = nameplateText(for: entity)
+        let label = makeLabel(plate, flashing: false)
         label.name = "label"
         root.addChildNode(label)
-        appliedLabelKeys[entity.id] = labelCacheKey(text: entity.label, flashing: false)
+        appliedLabelKeys[entity.id] = labelCacheKey(text: plate, flashing: false)
         applyGeometry(body: body, entity: entity)
         applyBodyPose(body: body, entity: entity)
         return root
@@ -669,17 +670,19 @@ final class RaidSceneController: NSObject {
             tint(body: body, entity: entity)
         }
         if let label = node.childNode(withName: "label", recursively: false) {
-            let key = labelCacheKey(text: entity.label, flashing: flashing)
+            let plate = nameplateText(for: entity)
+            let key = labelCacheKey(text: plate, flashing: flashing)
             if appliedLabelKeys[entity.id] != key {
-                applyLabel(label, text: entity.label, flashing: flashing)
+                applyLabel(label, text: plate, flashing: flashing)
                 appliedLabelKeys[entity.id] = key
             }
-            // Plane pivot is the centre, so lift by half the 2× height plus clearance.
+            // Plane pivot is the centre, so lift by half the stacked line height plus clearance.
+            let planeHeight = Float(labelPlaneHeight(for: plate))
             let labelY: Float
             if entity.isFallen {
-                labelY = Float(entity.radius * 2) + Self.labelClearance + Float(Self.labelWorldHeight / 2)
+                labelY = Float(entity.radius * 2) + Self.labelClearance + planeHeight / 2
             } else {
-                labelY = Float(entity.height) + Self.labelClearance + Float(Self.labelWorldHeight / 2)
+                labelY = Float(entity.height) + Self.labelClearance + planeHeight / 2
             }
             label.position = SCNVector3(0, labelY, 0)
         }
@@ -763,10 +766,12 @@ final class RaidSceneController: NSObject {
                 ? UIColor(red: 0.55, green: 0.2, blue: 0.55, alpha: 1)
                 : UIColor(red: 0.75, green: 0.45, blue: 0.2, alpha: 1)
         case .item:
-            if entity.label == "coin" {
+            let keyword = entity.targetKeyword.lowercased()
+            let label = entity.label.lowercased()
+            if keyword == "coin" || label.contains("coin") {
                 return UIColor(red: 0.9, green: 0.75, blue: 0.2, alpha: 1)
             }
-            if entity.label == "fountain" {
+            if keyword == "fountain" || label.contains("fountain") {
                 return UIColor(red: 0.3, green: 0.55, blue: 0.85, alpha: 1)
             }
             return UIColor(white: 0.6, alpha: 1)
@@ -802,15 +807,35 @@ final class RaidSceneController: NSObject {
         return node
     }
 
+    /// NPC/mob, mob corpse, and item plates use the short description wrapped at 12 characters.
+    /// Players stay single-line.
+    private func nameplateText(for entity: RaidEntity) -> String {
+        if entity.kind == .mob
+            || entity.kind == .item
+            || (entity.kind == .corpse && entity.isPlayerCorpse == false) {
+            return RaidMath.wrapNameplate(entity.label).joined(separator: "\n")
+        }
+        return entity.label
+    }
+
+    private func nameplateLineCount(_ text: String) -> Int {
+        max(1, text.split(separator: "\n", omittingEmptySubsequences: false).count)
+    }
+
+    private func labelPlaneHeight(for text: String) -> CGFloat {
+        Self.labelLineWorldHeight * CGFloat(nameplateLineCount(text))
+    }
+
     private func labelCacheKey(text: String, flashing: Bool) -> String {
         flashing ? "flash:\(text)" : text
     }
 
     /// Billboarded plane sized to the cached high-DPI label image.
+    /// Multi-line NPC plates grow in world height so each line stays the same size.
     private func applyLabel(_ node: SCNNode, text: String, flashing: Bool) {
         let image = cachedLabelImage(text, flashing: flashing)
         let aspect = image.size.width / max(image.size.height, 1)
-        let height = Self.labelWorldHeight
+        let height = labelPlaneHeight(for: text)
         let width = height * aspect
         let plane: SCNPlane
         if let existing = node.geometry as? SCNPlane {
@@ -835,6 +860,7 @@ final class RaidSceneController: NSObject {
 
     /// Bold system text with a crisp drop shadow: white by default, light-red while the attacker flash is active.
     /// `6 pt` down-right in the `72 pt` bitmap is about `2` screen pixels on the `4.4 ft` plane from the 100 ft camera.
+    /// Multi-line plates stay centered so wrapped NPC short descriptions sit over the cone.
     private func cachedLabelImage(_ text: String, flashing: Bool) -> UIImage {
         let key = labelCacheKey(text: text, flashing: flashing)
         if let cached = labelImageCache[key] {
@@ -848,13 +874,23 @@ final class RaidSceneController: NSObject {
         shadow.shadowColor = UIColor.black
         shadow.shadowBlurRadius = 0
         shadow.shadowOffset = CGSize(width: 6, height: 6)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byClipping
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: fill,
-            .shadow: shadow
+            .shadow: shadow,
+            .paragraphStyle: paragraph
         ]
         let attributed = NSAttributedString(string: text.isEmpty ? " " : text, attributes: attributes)
-        let textSize = attributed.size()
+        let unconstrained = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let textBounds = attributed.boundingRect(
+            with: unconstrained,
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        let textSize = CGSize(width: ceil(textBounds.width), height: ceil(textBounds.height))
         let padding: CGFloat = 12
         // Extra room on the right and bottom so the 6 pt shadow never clips.
         let size = CGSize(
@@ -866,7 +902,11 @@ final class RaidSceneController: NSObject {
         format.opaque = false
         let renderer = UIGraphicsImageRenderer(size: size, format: format)
         let image = renderer.image { _ in
-            attributed.draw(at: CGPoint(x: padding, y: padding))
+            attributed.draw(
+                with: CGRect(x: padding, y: padding, width: textSize.width, height: textSize.height),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
         }
         labelImageCache[key] = image
         return image

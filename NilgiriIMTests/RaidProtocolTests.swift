@@ -91,6 +91,66 @@ final class RaidProtocolTests: XCTestCase {
         XCTAssertEqual(message.entities.count, 2)
         XCTAssertEqual(message.entities[1].label, "spider")
         XCTAssertEqual(message.entities[1].asEntity().radius, 6)
+        XCTAssertNil(message.entities[1].keyword)
+        XCTAssertEqual(message.entities[1].asEntity().targetKeyword, "spider")
+    }
+
+    func testEntityKeywordDecodesWhenPresent() throws {
+        let json = """
+        {
+          "type": "state_tick",
+          "raid_id": "raid-1202-1",
+          "tick": 1,
+          "t": 1,
+          "entities": [
+            {
+              "id": "mob-3062",
+              "kind": "mob",
+              "label": "the beastly fido",
+              "keyword": "fido",
+              "x": 500.0,
+              "z": 250.0,
+              "radius": 3.0,
+              "height": 5.0
+            }
+          ]
+        }
+        """
+        guard case .stateTick(let message) = try RaidWire.decodeInbound(json) else {
+            return XCTFail("expected state_tick")
+        }
+        XCTAssertEqual(message.entities[0].label, "the beastly fido")
+        XCTAssertEqual(message.entities[0].keyword, "fido")
+        XCTAssertEqual(message.entities[0].asEntity().targetKeyword, "fido")
+    }
+
+    func testItemKeywordDecodesWhenPresent() throws {
+        let json = """
+        {
+          "type": "state_tick",
+          "raid_id": "raid-1202-1",
+          "tick": 1,
+          "t": 1,
+          "entities": [
+            {
+              "id": "item-21",
+              "kind": "item",
+              "label": "a gold coin",
+              "keyword": "coin",
+              "x": 250.0,
+              "z": 125.0,
+              "radius": 1.0,
+              "height": 1.0
+            }
+          ]
+        }
+        """
+        guard case .stateTick(let message) = try RaidWire.decodeInbound(json) else {
+            return XCTFail("expected state_tick")
+        }
+        XCTAssertEqual(message.entities[0].label, "a gold coin")
+        XCTAssertEqual(message.entities[0].keyword, "coin")
+        XCTAssertEqual(message.entities[0].asEntity().targetKeyword, "coin")
     }
 
     func testStateTickEventTextEndAndPong() throws {
