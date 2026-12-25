@@ -13,6 +13,7 @@ final class RaidSceneController: NSObject {
     private var bodyKeys: [String: String] = [:]
     private let targetRing = SCNNode()
     private let aoeRing = SCNNode()
+    private let entranceMarker = SCNNode()
     private var mapLength = RaidMath.defaultMapLength
     private var mapWidth = RaidMath.defaultMapWidth
     private var selfId = ""
@@ -45,6 +46,7 @@ final class RaidSceneController: NSObject {
         configureLights()
         configureTargetRing()
         configureAoERing()
+        configureEntranceMarker()
     }
 
     func apply(world: RaidWorld) {
@@ -55,6 +57,7 @@ final class RaidSceneController: NSObject {
             mapWidth = world.map.width
             rebuildMap(length: mapLength, width: mapWidth, heightCap: world.map.heightCap)
         }
+        updateEntranceMarker(world: world)
 
         var seen = Set<String>()
         for entity in world.entities {
@@ -161,6 +164,75 @@ final class RaidSceneController: NSObject {
         aoeRing.eulerAngles.x = .pi / 2
         aoeRing.isHidden = true
         worldRoot.addChildNode(aoeRing)
+    }
+
+    /// Flat 5 ft white semicircle on the floor. Local `+X` is the inward arch;
+    /// `updateEntranceMarker` yaws it so the flat edge stays flush with the entrance wall.
+    private func configureEntranceMarker() {
+        entranceMarker.geometry = makeEntranceSemicircleGeometry()
+        entranceMarker.name = "entranceMarker"
+        entranceMarker.castsShadow = false
+        worldRoot.addChildNode(entranceMarker)
+    }
+
+    private func updateEntranceMarker(world: RaidWorld) {
+        let wall = RaidMath.entranceMarkerWall(
+            startX: world.startX,
+            startZ: world.startZ,
+            mapLength: mapLength,
+            mapWidth: mapWidth
+        )
+        let center = RaidMath.entranceMarkerCenter(
+            startX: world.startX,
+            startZ: world.startZ,
+            mapLength: mapLength,
+            mapWidth: mapWidth,
+            radius: RaidMath.entranceMarkerRadius
+        )
+        entranceMarker.position = SCNVector3(
+            Float(center.x),
+            Float(RaidMath.entranceMarkerY),
+            Float(center.z)
+        )
+        entranceMarker.eulerAngles.y = Float(
+            RaidMath.sceneKitYaw(facing: RaidMath.entranceMarkerFacing(wall: wall))
+        )
+    }
+
+    /// Semicircle disk in the local XZ plane, arching toward `+X` across `[-π/2, +π/2]`.
+    private func makeEntranceSemicircleGeometry() -> SCNGeometry {
+        let radius = Float(RaidMath.entranceMarkerRadius)
+        let segments = 32
+        var vertices: [SCNVector3] = [SCNVector3(0, 0, 0)]
+        var normals: [SCNVector3] = [SCNVector3(0, 1, 0)]
+        var indices: [Int32] = []
+        let start = Float(-Double.pi / 2)
+        let end = Float(Double.pi / 2)
+        for index in 0...segments {
+            let t = start + (end - start) * Float(index) / Float(segments)
+            vertices.append(SCNVector3(radius * cos(t), 0, radius * sin(t)))
+            normals.append(SCNVector3(0, 1, 0))
+        }
+        for index in 0..<segments {
+            indices.append(contentsOf: [0, Int32(index + 2), Int32(index + 1)])
+        }
+        let geometry = SCNGeometry(
+            sources: [
+                SCNGeometrySource(vertices: vertices),
+                SCNGeometrySource(normals: normals)
+            ],
+            elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)]
+        )
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor.white
+        material.lightingModel = .constant
+        material.transparency = CGFloat(RaidMath.entranceMarkerOpacity)
+        material.blendMode = .alpha
+        material.writesToDepthBuffer = false
+        material.readsFromDepthBuffer = true
+        material.isDoubleSided = true
+        geometry.materials = [material]
+        return geometry
     }
 
     private func rebuildMap(length: Double, width: Double, heightCap: Double) {

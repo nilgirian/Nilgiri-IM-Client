@@ -134,6 +134,46 @@ final class RaidMathTests: XCTestCase {
         )
     }
 
+    func testEntranceSemicircleArchesInwardFromEachWall() {
+        XCTAssertEqual(RaidMath.entranceMarkerRadius, 2.5, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerY, 0.04, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerOpacity, 0.5, accuracy: 1e-9)
+
+        assertEntranceSemicircle(
+            startX: 0, startZ: 250, mapLength: 1000, mapWidth: 500,
+            wall: .west, inwardX: 1, inwardZ: 0,
+            arcStart: -.pi / 2, arcEnd: .pi / 2,
+            apexX: 2.5, apexZ: 250
+        )
+        assertEntranceSemicircle(
+            startX: 1000, startZ: 250, mapLength: 1000, mapWidth: 500,
+            wall: .east, inwardX: -1, inwardZ: 0,
+            arcStart: .pi / 2, arcEnd: 3 * .pi / 2,
+            apexX: 997.5, apexZ: 250
+        )
+        assertEntranceSemicircle(
+            startX: 500, startZ: 0, mapLength: 1000, mapWidth: 500,
+            wall: .south, inwardX: 0, inwardZ: 1,
+            arcStart: 0, arcEnd: .pi,
+            apexX: 500, apexZ: 2.5
+        )
+        assertEntranceSemicircle(
+            startX: 500, startZ: 500, mapLength: 1000, mapWidth: 500,
+            wall: .north, inwardX: 0, inwardZ: -1,
+            arcStart: .pi, arcEnd: 2 * .pi,
+            apexX: 500, apexZ: 497.5
+        )
+        // Custom Room 1203-style START still picks the matching wall.
+        XCTAssertEqual(
+            RaidMath.entranceMarkerWall(startX: 0, startZ: 90, mapLength: 240, mapWidth: 180),
+            .west
+        )
+        XCTAssertEqual(
+            RaidMath.entranceMarkerWall(startX: 240, startZ: 40, mapLength: 240, mapWidth: 180),
+            .east
+        )
+    }
+
     func testFacingRelativeForwardAndBackpedal() {
         let forward = RaidMath.facingRelativeMove(padY: 1, facing: 0)
         XCTAssertEqual(forward.dx, 1, accuracy: 1e-9)
@@ -1224,6 +1264,79 @@ final class RaidMathTests: XCTestCase {
                     line: line
                 )
             }
+        }
+    }
+
+    private func assertEntranceSemicircle(
+        startX: Double,
+        startZ: Double,
+        mapLength: Double,
+        mapWidth: Double,
+        wall: RaidPerimeterWall,
+        inwardX: Double,
+        inwardZ: Double,
+        arcStart: Double,
+        arcEnd: Double,
+        apexX: Double,
+        apexZ: Double,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        XCTAssertEqual(
+            RaidMath.entranceMarkerWall(
+                startX: startX, startZ: startZ, mapLength: mapLength, mapWidth: mapWidth
+            ),
+            wall,
+            file: file,
+            line: line
+        )
+        let center = RaidMath.entranceMarkerCenter(
+            startX: startX, startZ: startZ,
+            mapLength: mapLength, mapWidth: mapWidth,
+            radius: RaidMath.entranceMarkerRadius
+        )
+        XCTAssertEqual(center.x, startX, accuracy: 1e-9, file: file, line: line)
+        XCTAssertEqual(center.z, startZ, accuracy: 1e-9, file: file, line: line)
+
+        let inward = RaidMath.entranceMarkerInwardNormal(wall: wall)
+        XCTAssertEqual(inward.x, inwardX, accuracy: 1e-9, file: file, line: line)
+        XCTAssertEqual(inward.z, inwardZ, accuracy: 1e-9, file: file, line: line)
+        XCTAssertEqual(
+            RaidMath.entranceMarkerFacing(wall: wall),
+            RaidMath.facing(dx: inwardX, dz: inwardZ),
+            accuracy: 1e-9,
+            file: file,
+            line: line
+        )
+
+        let arc = RaidMath.entranceMarkerArc(wall: wall)
+        XCTAssertEqual(arc.start, arcStart, accuracy: 1e-9, file: file, line: line)
+        XCTAssertEqual(arc.end, arcEnd, accuracy: 1e-9, file: file, line: line)
+
+        let mid = (arc.start + arc.end) / 2
+        let apex = RaidMath.entranceMarkerPoint(startX: center.x, startZ: center.z, angle: mid)
+        XCTAssertEqual(apex.x, apexX, accuracy: 1e-9, file: file, line: line)
+        XCTAssertEqual(apex.z, apexZ, accuracy: 1e-9, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(apex.x, -1e-9, file: file, line: line)
+        XCTAssertLessThanOrEqual(apex.x, mapLength + 1e-9, file: file, line: line)
+        XCTAssertGreaterThanOrEqual(apex.z, -1e-9, file: file, line: line)
+        XCTAssertLessThanOrEqual(apex.z, mapWidth + 1e-9, file: file, line: line)
+
+        let from = RaidMath.entranceMarkerPoint(startX: center.x, startZ: center.z, angle: arc.start)
+        let to = RaidMath.entranceMarkerPoint(startX: center.x, startZ: center.z, angle: arc.end)
+        switch wall {
+        case .west:
+            XCTAssertEqual(from.x, 0, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(to.x, 0, accuracy: 1e-9, file: file, line: line)
+        case .east:
+            XCTAssertEqual(from.x, mapLength, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(to.x, mapLength, accuracy: 1e-9, file: file, line: line)
+        case .south:
+            XCTAssertEqual(from.z, 0, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(to.z, 0, accuracy: 1e-9, file: file, line: line)
+        case .north:
+            XCTAssertEqual(from.z, mapWidth, accuracy: 1e-9, file: file, line: line)
+            XCTAssertEqual(to.z, mapWidth, accuracy: 1e-9, file: file, line: line)
         }
     }
 
