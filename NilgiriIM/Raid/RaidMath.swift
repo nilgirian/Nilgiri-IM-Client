@@ -940,4 +940,56 @@ enum RaidMath {
         }
         return true
     }
+
+    /// Wrap a floating nameplate to `maxLineLength` characters.
+    /// Prefers word boundaries, then hard-breaks any leftover token after every
+    /// `maxLineLength`th character. Leading and trailing whitespace is trimmed.
+    static func wrapNameplate(_ text: String, maxLineLength: Int = 12) -> [String] {
+        let limit = Swift.max(maxLineLength, 1)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return [""]
+        }
+
+        var lines: [String] = []
+        var current = ""
+
+        func flush() {
+            if current.isEmpty == false {
+                lines.append(current)
+                current = ""
+            }
+        }
+
+        func appendHardBroken(_ token: String) {
+            var remaining = token
+            while remaining.count > limit {
+                flush()
+                let split = remaining.index(remaining.startIndex, offsetBy: limit)
+                lines.append(String(remaining[..<split]))
+                remaining = String(remaining[split...])
+            }
+            current = remaining
+        }
+
+        for word in trimmed.split(whereSeparator: \.isWhitespace).map(String.init) {
+            if word.count > limit {
+                appendHardBroken(word)
+                continue
+            }
+            if current.isEmpty {
+                current = word
+                continue
+            }
+            let candidate = current + " " + word
+            if candidate.count <= limit {
+                current = candidate
+            } else {
+                flush()
+                current = word
+            }
+        }
+        flush()
+        return lines.isEmpty ? [""] : lines
+    }
 }

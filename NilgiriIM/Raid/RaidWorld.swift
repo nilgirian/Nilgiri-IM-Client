@@ -34,6 +34,8 @@ struct RaidEntity: Equatable, Identifiable {
     var id: String
     var kind: RaidEntityKind
     var label: String
+    /// Targetable MUD keyword (`fido`, `spider`). Nil falls back to the last word of `label`.
+    var keyword: String?
     var x: Double
     var y: Double
     var z: Double
@@ -71,6 +73,23 @@ struct RaidEntity: Equatable, Identifiable {
         kind == .corpse && (id.hasPrefix("corpse-player") || modelId.contains("player"))
     }
     var movementLocked: Bool { isPetrified || isDead || isStunned }
+    /// Hot-button / typed-command target word. Prefers `keyword`, then the last word of `label`.
+    var targetKeyword: String {
+        let trimmed = keyword?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty == false {
+            return trimmed
+        }
+        return RaidWorld.lastWord(label)
+    }
+
+    /// True when a typed name matches the full label, the keyword, or the last word of the label.
+    func matchesCommandName(_ name: String) -> Bool {
+        let needle = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard needle.isEmpty == false else { return false }
+        if label.lowercased() == needle { return true }
+        if targetKeyword.lowercased() == needle { return true }
+        return false
+    }
 
     func withFlag(_ flag: String, enabled: Bool) -> RaidEntity {
         var copy = self
@@ -212,6 +231,7 @@ struct RaidWorld: Equatable {
                 id: playerId,
                 kind: .player,
                 label: label,
+                keyword: label,
                 x: playerSpawn.x,
                 y: 0,
                 z: playerSpawn.z,
@@ -248,6 +268,7 @@ struct RaidWorld: Equatable {
                     id: "item-\(item.vnum)",
                     kind: .item,
                     label: info.label,
+                    keyword: info.label,
                     x: spawn.x,
                     y: 0,
                     z: spawn.z,
@@ -314,6 +335,7 @@ struct RaidWorld: Equatable {
             id: "mob-\(spawn.vnum)",
             kind: .mob,
             label: info.label,
+            keyword: info.keyword,
             x: point.x,
             y: 0,
             z: point.z,
@@ -333,6 +355,12 @@ struct RaidWorld: Equatable {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "player" }
         return String(trimmed.split(whereSeparator: \.isWhitespace).first ?? "player")
+    }
+
+    static func lastWord(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return "" }
+        return String(trimmed.split(whereSeparator: \.isWhitespace).last ?? "")
     }
 }
 

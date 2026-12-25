@@ -187,6 +187,7 @@ enum RaidCatalog {
 
     struct MobInfo {
         var label: String
+        var keyword: String
         var radius: Double
         var height: Double
         var hp: Double
@@ -208,13 +209,30 @@ enum RaidCatalog {
     static func mob(_ vnum: Int, boss: Bool) -> MobInfo {
         switch vnum {
         case 3062:
-            return MobInfo(label: "fido", radius: 3, height: 5, hp: 40, modelId: "npc_fido", boss: false)
+            return MobInfo(
+                label: "the beastly fido",
+                keyword: "fido",
+                radius: 3,
+                height: 5,
+                hp: 40,
+                modelId: "npc_fido",
+                boss: false
+            )
         case 16004:
-            return MobInfo(label: "spider", radius: 6, height: 10, hp: 500, modelId: "boss_spider", boss: true)
+            return MobInfo(
+                label: "the giant spider",
+                keyword: "spider",
+                radius: 6,
+                height: 10,
+                hp: 500,
+                modelId: "boss_spider",
+                boss: true
+            )
         default:
             if boss {
                 return MobInfo(
                     label: "boss",
+                    keyword: "boss",
                     radius: RaidMath.bossMinRadius,
                     height: RaidMath.bossDefaultHeight,
                     hp: 200,
@@ -224,6 +242,7 @@ enum RaidCatalog {
             }
             return MobInfo(
                 label: "mob",
+                keyword: "mob",
                 radius: RaidMath.npcDefaultRadius,
                 height: RaidMath.npcDefaultHeight,
                 hp: 40,

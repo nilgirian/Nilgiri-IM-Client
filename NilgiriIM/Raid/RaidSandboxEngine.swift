@@ -616,7 +616,7 @@ final class RaidSandboxEngine {
             }
         } else {
             mob = world.entities.first {
-                $0.kind == .mob && $0.isDead == false && $0.label.lowercased() == name
+                $0.kind == .mob && $0.isDead == false && $0.matchesCommandName(name)
             }
         }
         guard let mob, mob.kind == .mob else {
@@ -639,7 +639,7 @@ final class RaidSandboxEngine {
 
     private func lookAround(player: RaidEntity, rest: String) {
         if rest.isEmpty == false {
-            if let entity = world.entities.first(where: { $0.label.lowercased() == rest }) {
+            if let entity = world.entities.first(where: { $0.matchesCommandName(rest) }) {
                 append("You look at \(entity.label).")
                 return
             }
@@ -858,6 +858,7 @@ final class RaidSandboxEngine {
             id: "corpse-\(mob.vnum ?? 0)",
             kind: .corpse,
             label: "corpse",
+            keyword: mob.keyword,
             x: mob.x,
             y: 0,
             z: mob.z,

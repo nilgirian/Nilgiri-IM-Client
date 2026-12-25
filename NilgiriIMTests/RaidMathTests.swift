@@ -604,6 +604,38 @@ final class RaidMathTests: XCTestCase {
         XCTAssertNil(ActionShortcut.command(text: "   ", target: "fido"))
     }
 
+    func testWrapNameplateBreaksShortDescriptionsAtWordBoundaries() {
+        XCTAssertEqual(RaidMath.wrapNameplate("the beastly fido"), ["the beastly", "fido"])
+        XCTAssertEqual(RaidMath.wrapNameplate("  the giant spider  "), ["the giant", "spider"])
+        XCTAssertEqual(RaidMath.wrapNameplate("fido"), ["fido"])
+        XCTAssertEqual(RaidMath.wrapNameplate("Nilgirian"), ["Nilgirian"])
+        XCTAssertEqual(RaidMath.wrapNameplate("abcdefghijkl"), ["abcdefghijkl"])
+    }
+
+    func testWrapNameplateHardBreaksTokensLongerThanTwelve() {
+        let long = "abcdefghijklmnopqrstuvwxy"
+        XCTAssertEqual(long.count, 25)
+        let lines = RaidMath.wrapNameplate(long)
+        XCTAssertEqual(lines.map(\.count), [12, 12, 1])
+        XCTAssertEqual(lines, ["abcdefghijkl", "mnopqrstuvwx", "y"])
+    }
+
+    func testSandboxNameplatesUseShortDescriptionsAndKeywords() {
+        let world = RaidWorld.room1202Sandbox(playerName: "Nilgirian")
+        let fido = world.entity(id: "mob-3062")
+        let spider = world.entity(id: "mob-16004")
+        XCTAssertEqual(fido?.label, "the beastly fido")
+        XCTAssertEqual(fido?.keyword, "fido")
+        XCTAssertEqual(fido?.targetKeyword, "fido")
+        XCTAssertEqual(spider?.label, "the giant spider")
+        XCTAssertEqual(spider?.keyword, "spider")
+        XCTAssertEqual(spider?.targetKeyword, "spider")
+        XCTAssertEqual(world.entity(id: "player-1")?.label, "Nilgirian")
+        XCTAssertEqual(RaidMath.wrapNameplate(fido?.label ?? ""), ["the beastly", "fido"])
+        XCTAssertEqual(ActionShortcut.command(text: "hit", target: fido?.targetKeyword), "hit fido")
+        XCTAssertEqual(ActionShortcut.command(text: "kick", target: spider?.targetKeyword), "kick spider")
+    }
+
     func testSandboxHealUpdatesManaAndArbitraryCommandsEnterTheRaid() {
         let engine = RaidSandboxEngine(playerName: "Nilgirian")
         XCTAssertEqual(engine.world.selfPlayer?.mana, 50)
@@ -870,7 +902,7 @@ final class RaidMathTests: XCTestCase {
         engine.setFacing(RaidMath.facing(dx: (fido?.x ?? 0) - (player?.x ?? 0), dz: (fido?.z ?? 0) - (player?.z ?? 0)))
         engine.tick(dt: 0, now: now)
         engine.hotButton("attack", now: now)
-        XCTAssertTrue(engine.log.contains { $0.contains("You hit fido") }, "melee should work while standing against fido")
+        XCTAssertTrue(engine.log.contains { $0.contains("You hit the beastly fido") }, "melee should work while standing against fido")
     }
 
     func testSandboxPlayerCannotWalkThroughCoin() {
@@ -1069,22 +1101,22 @@ final class RaidMathTests: XCTestCase {
         let hpBefore = engine.world.entity(id: "mob-3062")?.hp ?? 0
         engine.hotButton("attack", now: now)
         XCTAssertEqual(engine.world.entity(id: "mob-3062")?.hp ?? -1, hpBefore - 12, accuracy: 1e-9)
-        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit the beastly fido") }.count, 1)
 
         engine.command("hit", now: now + RaidMath.fightRoundInterval - 0.001)
         XCTAssertEqual(engine.world.entity(id: "mob-3062")?.hp ?? -1, hpBefore - 12, accuracy: 1e-9)
-        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit the beastly fido") }.count, 1)
         XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
 
         engine.hotButton("attack", now: now + 0.2)
         engine.command("hit fido", now: now + 0.4)
-        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit the beastly fido") }.count, 1)
         XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
 
         now += RaidMath.fightRoundInterval
         engine.hotButton("attack", now: now)
         XCTAssertEqual(engine.world.entity(id: "mob-3062")?.hp ?? -1, hpBefore - 24, accuracy: 1e-9)
-        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 2)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit the beastly fido") }.count, 2)
     }
 
     func testSandboxFountainDrinkHonorsActionCadence() {
@@ -1113,12 +1145,12 @@ final class RaidMathTests: XCTestCase {
         faceFido(engine, now: now)
 
         engine.hotButton("kick", now: now)
-        XCTAssertTrue(engine.log.contains { $0.contains("You kick fido") })
+        XCTAssertTrue(engine.log.contains { $0.contains("You kick the beastly fido") })
         XCTAssertEqual(engine.world.entity(id: "mob-3062")?.isStunned, true)
 
         engine.hotButton("attack", now: now + RaidMath.kickStunDuration - 0.001)
         engine.command("hit", now: now + RaidMath.fightRoundInterval)
-        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 0)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit the beastly fido") }.count, 0)
         XCTAssertEqual(engine.log.filter { $0 == "Wait a moment." }.count, 1)
 
         now += RaidMath.kickStunDuration
@@ -1126,7 +1158,7 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(engine.world.entity(id: "mob-3062")?.isStunned, false)
         faceFido(engine, now: now)
         engine.hotButton("attack", now: now)
-        XCTAssertEqual(engine.log.filter { $0.contains("You hit fido") }.count, 1)
+        XCTAssertEqual(engine.log.filter { $0.contains("You hit the beastly fido") }.count, 1)
     }
 
     func testSandboxLeaveTargetAndLookIgnoreActionCadence() {
