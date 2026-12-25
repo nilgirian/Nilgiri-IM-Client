@@ -91,14 +91,18 @@ enum RaidMath {
     static let brickHeight = 1.5
     static let brickTileWorldW = brickWidth
     static let brickTileWorldH = brickHeight * 2
-    /// 5 ft diameter entrance semicircle (`radius = 2.5 ft`).
-    static let entranceMarkerRadius = 2.5
+    /// Inner 5 ft-radius entrance semicircle. Touching this zone allows `leave`.
+    static let entranceInnerRadius = 5.0
+    /// Outer 20 ft-radius entrance semicircle, concentric with the inner zone.
+    static let entranceOuterRadius = 20.0
     /// `START` within this many feet of a wall is treated as that entrance wall.
     static let entranceMarkerWallSlop = 0.5
     /// Ground marker sits this far above the hex floor to avoid z-fighting.
     static let entranceMarkerY = 0.04
-    /// White entrance fill at 50% opacity so the floor below stays visible.
-    static let entranceMarkerOpacity = 0.5
+    /// White fill inside the 5 ft semicircle, 50% opacity so the floor stays visible.
+    static let entranceInnerOpacity = 0.50
+    /// White fill at the 20 ft rim, 10% opacity.
+    static let entranceOuterOpacity = 0.10
 
     static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
         Swift.min(Swift.max(value, lo), hi)
@@ -415,13 +419,39 @@ enum RaidMath {
         distance(x1: px, z1: pz, x2: startX, z2: startZ) <= radius + 1e-9
     }
 
+    /// White entrance alpha at `distance` feet from `START`.
+    /// Solid `0.50` through the 5 ft inner radius, then a linear fade to `0.10` at 20 ft.
+    static func entranceMarkerAlpha(distance: Double) -> Double {
+        if distance <= entranceInnerRadius {
+            return entranceInnerOpacity
+        }
+        if distance > entranceOuterRadius {
+            return 0
+        }
+        let span = entranceOuterRadius - entranceInnerRadius
+        let t = (distance - entranceInnerRadius) / span
+        return entranceInnerOpacity + t * (entranceOuterOpacity - entranceInnerOpacity)
+    }
+
+    /// Player cylinder touches or overlaps the 5 ft entrance semicircle.
+    static func isTouchingEntrance(
+        playerX: Double,
+        playerZ: Double,
+        playerRadius: Double,
+        startX: Double,
+        startZ: Double
+    ) -> Bool {
+        distance(x1: playerX, z1: playerZ, x2: startX, z2: startZ)
+            <= entranceInnerRadius + playerRadius + 1e-9
+    }
+
     /// Semicircle centre sits on `START` so the flat edge is flush with the entrance wall.
     static func entranceMarkerCenter(
         startX: Double,
         startZ: Double,
         mapLength: Double,
         mapWidth: Double,
-        radius _: Double = entranceMarkerRadius
+        radius _: Double = entranceOuterRadius
     ) -> (x: Double, z: Double) {
         (
             clamp(startX, min: 0, max: mapLength),
@@ -468,7 +498,7 @@ enum RaidMath {
         return facing(dx: inward.x, dz: inward.z)
     }
 
-    /// World-facing arc of the 5 ft semicircle. West wall (Room 1202) is `[-π/2, +π/2]` toward `+X`.
+    /// World-facing arc of the entrance semicircle. West wall (Room 1202) is `[-π/2, +π/2]` toward `+X`.
     static func entranceMarkerArc(wall: RaidPerimeterWall) -> (start: Double, end: Double) {
         switch wall {
         case .west: return (-.pi / 2, .pi / 2)
@@ -483,7 +513,7 @@ enum RaidMath {
         startX: Double,
         startZ: Double,
         angle: Double,
-        radius: Double = entranceMarkerRadius
+        radius: Double = entranceOuterRadius
     ) -> (x: Double, z: Double) {
         (startX + radius * cos(angle), startZ + radius * sin(angle))
     }

@@ -20,7 +20,7 @@ final class RaidSandboxEngine {
     init(playerName: String) {
         world = .room1202Sandbox(playerName: playerName)
         append("Room 1202 sandbox. Walk with the D-pad. Tap a mob to target.")
-        append("Coin is gettable. Fountain drinks within 3 ft. Leave at START.")
+        append("Coin is gettable. Fountain drinks within 3 ft. Leave by touching the raid entrance.")
     }
 
     var isEnded: Bool { ended }
@@ -509,17 +509,17 @@ final class RaidSandboxEngine {
     }
 
     private func leave(player: RaidEntity) {
-        let atStart = RaidMath.radiusTouchesStart(
-            px: player.x, pz: player.z, radius: player.radius,
+        let atEntrance = RaidMath.isTouchingEntrance(
+            playerX: player.x, playerZ: player.z, playerRadius: player.radius,
             startX: world.startX, startZ: world.startZ
         )
-        if player.isDead || world.bossAlive == false || atStart {
+        if player.isDead || world.bossAlive == false || atEntrance {
             ended = true
             append("You leave the raid.")
             onLeave?()
             return
         }
-        append("You can leave at START, after the boss falls, or if you die.")
+        append("Move to the raid entrance to leave.")
     }
 
     private func runCommand(_ text: String, player: RaidEntity, now: TimeInterval) {
