@@ -91,6 +91,14 @@ enum RaidMath {
     static let brickHeight = 1.5
     static let brickTileWorldW = brickWidth
     static let brickTileWorldH = brickHeight * 2
+    /// 5 ft diameter entrance semicircle (`radius = 2.5 ft`).
+    static let entranceMarkerRadius = 2.5
+    /// `START` within this many feet of a wall is treated as that entrance wall.
+    static let entranceMarkerWallSlop = 0.5
+    /// Ground marker sits this far above the hex floor to avoid z-fighting.
+    static let entranceMarkerY = 0.04
+    /// White entrance fill at 50% opacity so the floor below stays visible.
+    static let entranceMarkerOpacity = 0.5
 
     static func clamp(_ value: Double, min lo: Double, max hi: Double) -> Double {
         Swift.min(Swift.max(value, lo), hi)
@@ -405,6 +413,79 @@ enum RaidMath {
         startZ: Double
     ) -> Bool {
         distance(x1: px, z1: pz, x2: startX, z2: startZ) <= radius + 1e-9
+    }
+
+    /// Semicircle centre sits on `START` so the flat edge is flush with the entrance wall.
+    static func entranceMarkerCenter(
+        startX: Double,
+        startZ: Double,
+        mapLength: Double,
+        mapWidth: Double,
+        radius _: Double = entranceMarkerRadius
+    ) -> (x: Double, z: Double) {
+        (
+            clamp(startX, min: 0, max: mapLength),
+            clamp(startZ, min: 0, max: mapWidth)
+        )
+    }
+
+    /// Entrance wall for a raid `START`. West, then east, south, north when the
+    /// point sits within `slop` of more than one wall. Falls back to the nearest wall.
+    static func entranceMarkerWall(
+        startX: Double,
+        startZ: Double,
+        mapLength: Double = defaultMapLength,
+        mapWidth: Double = defaultMapWidth,
+        slop: Double = entranceMarkerWallSlop
+    ) -> RaidPerimeterWall {
+        if startX <= slop { return .west }
+        if startX >= mapLength - slop { return .east }
+        if startZ <= slop { return .south }
+        if startZ >= mapWidth - slop { return .north }
+
+        let nearest: [(RaidPerimeterWall, Double)] = [
+            (.west, startX),
+            (.east, mapLength - startX),
+            (.south, startZ),
+            (.north, mapWidth - startZ)
+        ]
+        return nearest.min(by: { $0.1 < $1.1 })?.0 ?? .west
+    }
+
+    /// Unit normal from the entrance wall into the room.
+    static func entranceMarkerInwardNormal(wall: RaidPerimeterWall) -> (x: Double, z: Double) {
+        switch wall {
+        case .west: return (1, 0)
+        case .east: return (-1, 0)
+        case .south: return (0, 1)
+        case .north: return (0, -1)
+        }
+    }
+
+    /// Facing of the semicircle arch. Matches `entranceMarkerInwardNormal`.
+    static func entranceMarkerFacing(wall: RaidPerimeterWall) -> Double {
+        let inward = entranceMarkerInwardNormal(wall: wall)
+        return facing(dx: inward.x, dz: inward.z)
+    }
+
+    /// World-facing arc of the 5 ft semicircle. West wall (Room 1202) is `[-π/2, +π/2]` toward `+X`.
+    static func entranceMarkerArc(wall: RaidPerimeterWall) -> (start: Double, end: Double) {
+        switch wall {
+        case .west: return (-.pi / 2, .pi / 2)
+        case .east: return (.pi / 2, 3 * .pi / 2)
+        case .south: return (0, .pi)
+        case .north: return (.pi, 2 * .pi)
+        }
+    }
+
+    /// Point on the entrance semicircle at `angle` (`0` faces `+X`, `π/2` faces `+Z`).
+    static func entranceMarkerPoint(
+        startX: Double,
+        startZ: Double,
+        angle: Double,
+        radius: Double = entranceMarkerRadius
+    ) -> (x: Double, z: Double) {
+        (startX + radius * cos(angle), startZ + radius * sin(angle))
     }
 
     static func facing(dx: Double, dz: Double) -> Double {
