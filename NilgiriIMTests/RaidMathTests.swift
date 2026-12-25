@@ -135,33 +135,35 @@ final class RaidMathTests: XCTestCase {
     }
 
     func testEntranceSemicircleArchesInwardFromEachWall() {
-        XCTAssertEqual(RaidMath.entranceMarkerRadius, 2.5, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceInnerRadius, 5.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceOuterRadius, 20.0, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.entranceMarkerY, 0.04, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.entranceMarkerOpacity, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceInnerOpacity, 0.50, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceOuterOpacity, 0.10, accuracy: 1e-9)
 
         assertEntranceSemicircle(
             startX: 0, startZ: 250, mapLength: 1000, mapWidth: 500,
             wall: .west, inwardX: 1, inwardZ: 0,
             arcStart: -.pi / 2, arcEnd: .pi / 2,
-            apexX: 2.5, apexZ: 250
+            apexX: 20, apexZ: 250
         )
         assertEntranceSemicircle(
             startX: 1000, startZ: 250, mapLength: 1000, mapWidth: 500,
             wall: .east, inwardX: -1, inwardZ: 0,
             arcStart: .pi / 2, arcEnd: 3 * .pi / 2,
-            apexX: 997.5, apexZ: 250
+            apexX: 980, apexZ: 250
         )
         assertEntranceSemicircle(
             startX: 500, startZ: 0, mapLength: 1000, mapWidth: 500,
             wall: .south, inwardX: 0, inwardZ: 1,
             arcStart: 0, arcEnd: .pi,
-            apexX: 500, apexZ: 2.5
+            apexX: 500, apexZ: 20
         )
         assertEntranceSemicircle(
             startX: 500, startZ: 500, mapLength: 1000, mapWidth: 500,
             wall: .north, inwardX: 0, inwardZ: -1,
             arcStart: .pi, arcEnd: 2 * .pi,
-            apexX: 500, apexZ: 497.5
+            apexX: 500, apexZ: 480
         )
         // Custom Room 1203-style START still picks the matching wall.
         XCTAssertEqual(
@@ -1142,8 +1144,136 @@ final class RaidMathTests: XCTestCase {
         XCTAssertFalse(engine.log.contains { $0 == "Wait a moment." })
         XCTAssertTrue(
             engine.log.contains { $0.contains("You leave the raid.") }
-                || engine.log.contains { $0.contains("You can leave at START") }
+                || engine.log.contains { $0.contains("Move to the raid entrance to leave.") }
         )
+    }
+
+    func testEntranceMarkerAlphaFadesFromInnerToOuterRadius() {
+        XCTAssertEqual(RaidMath.entranceMarkerAlpha(distance: 0), 0.50, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerAlpha(distance: 2.5), 0.50, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerAlpha(distance: 5), 0.50, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerAlpha(distance: 12.5), 0.30, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerAlpha(distance: 20), 0.10, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerAlpha(distance: 20.01), 0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.entranceMarkerAlpha(distance: 40), 0, accuracy: 1e-9)
+
+        let mid = RaidMath.entranceMarkerAlpha(distance: 8.75)
+        XCTAssertEqual(mid, 0.40, accuracy: 1e-9)
+    }
+
+    func testIsTouchingEntranceUsesInnerRadiusPlusPlayerRadius() {
+        let playerRadius = RaidMath.playerRadius
+        XCTAssertEqual(playerRadius, 2.0, accuracy: 1e-9)
+        XCTAssertTrue(
+            RaidMath.isTouchingEntrance(
+                playerX: 2, playerZ: 250, playerRadius: playerRadius,
+                startX: 0, startZ: 250
+            )
+        )
+        XCTAssertTrue(
+            RaidMath.isTouchingEntrance(
+                playerX: 7, playerZ: 250, playerRadius: playerRadius,
+                startX: 0, startZ: 250
+            )
+        )
+        XCTAssertFalse(
+            RaidMath.isTouchingEntrance(
+                playerX: 7.01, playerZ: 250, playerRadius: playerRadius,
+                startX: 0, startZ: 250
+            )
+        )
+        XCTAssertTrue(
+            RaidMath.isTouchingEntrance(
+                playerX: 0, playerZ: 257, playerRadius: playerRadius,
+                startX: 0, startZ: 250
+            )
+        )
+        XCTAssertFalse(
+            RaidMath.isTouchingEntrance(
+                playerX: 0, playerZ: 257.1, playerRadius: playerRadius,
+                startX: 0, startZ: 250
+            )
+        )
+    }
+
+    func testSandboxLeaveSucceedsWhenTouchingEntranceAndRejectsWhenOutside() {
+        let touching = RaidSandboxEngine(playerName: "Nilgirian")
+        let spawn = touching.world.selfPlayer
+        XCTAssertEqual(spawn?.x ?? -1, 2, accuracy: 1e-9)
+        XCTAssertEqual(spawn?.z ?? -1, 250, accuracy: 1e-9)
+        XCTAssertTrue(
+            RaidMath.isTouchingEntrance(
+                playerX: spawn?.x ?? 0, playerZ: spawn?.z ?? 0, playerRadius: spawn?.radius ?? 0,
+                startX: touching.world.startX, startZ: touching.world.startZ
+            )
+        )
+        touching.command("leave", now: 1)
+        XCTAssertTrue(touching.isEnded)
+        XCTAssertTrue(touching.log.contains { $0.contains("You leave the raid.") })
+
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        var now: TimeInterval = 1
+        engine.setFacing(0)
+        engine.setMove(dx: 1, dz: 0)
+        for _ in 0..<40 {
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            guard let player = engine.world.selfPlayer else {
+                return XCTFail("missing player")
+            }
+            let dist = RaidMath.distance(
+                x1: player.x, z1: player.z,
+                x2: engine.world.startX, z2: engine.world.startZ
+            )
+            if dist > RaidMath.entranceInnerRadius + player.radius + 0.2 {
+                break
+            }
+        }
+        engine.setMove(dx: 0, dz: 0)
+        engine.tick(dt: 0, now: now)
+        guard let outside = engine.world.selfPlayer else {
+            return XCTFail("missing player")
+        }
+        XCTAssertFalse(
+            RaidMath.isTouchingEntrance(
+                playerX: outside.x, playerZ: outside.z, playerRadius: outside.radius,
+                startX: engine.world.startX, startZ: engine.world.startZ
+            )
+        )
+        engine.command("leave", now: now)
+        XCTAssertFalse(engine.isEnded)
+        XCTAssertTrue(engine.log.contains { $0 == "Move to the raid entrance to leave." })
+        XCTAssertFalse(engine.log.contains { $0.contains("You leave the raid.") })
+
+        engine.setFacing(.pi)
+        engine.setMove(dx: -1, dz: 0)
+        for _ in 0..<80 {
+            engine.tick(dt: 0.05, now: now)
+            now += 0.05
+            guard let player = engine.world.selfPlayer else {
+                return XCTFail("missing player")
+            }
+            if RaidMath.isTouchingEntrance(
+                playerX: player.x, playerZ: player.z, playerRadius: player.radius,
+                startX: engine.world.startX, startZ: engine.world.startZ
+            ) {
+                break
+            }
+        }
+        engine.setMove(dx: 0, dz: 0)
+        engine.tick(dt: 0, now: now)
+        guard let back = engine.world.selfPlayer else {
+            return XCTFail("missing player")
+        }
+        XCTAssertTrue(
+            RaidMath.isTouchingEntrance(
+                playerX: back.x, playerZ: back.z, playerRadius: back.radius,
+                startX: engine.world.startX, startZ: engine.world.startZ
+            )
+        )
+        engine.command("leave", now: now)
+        XCTAssertTrue(engine.isEnded)
+        XCTAssertTrue(engine.log.contains { $0.contains("You leave the raid.") })
     }
 
     func testSandboxStrafeMovesWithoutChangingFacing() {
@@ -1293,7 +1423,7 @@ final class RaidMathTests: XCTestCase {
         let center = RaidMath.entranceMarkerCenter(
             startX: startX, startZ: startZ,
             mapLength: mapLength, mapWidth: mapWidth,
-            radius: RaidMath.entranceMarkerRadius
+            radius: RaidMath.entranceOuterRadius
         )
         XCTAssertEqual(center.x, startX, accuracy: 1e-9, file: file, line: line)
         XCTAssertEqual(center.z, startZ, accuracy: 1e-9, file: file, line: line)

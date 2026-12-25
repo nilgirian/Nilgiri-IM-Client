@@ -23,6 +23,7 @@ final class RaidSceneController: NSObject {
     private var northWall: SCNNode?
     private lazy var hexFloorTexture = makeHexFloorTexture()
     private lazy var brickWallTexture = makeBrickWallTexture()
+    private lazy var entranceMarkerTexture = makeEntranceMarkerTexture()
     /// Rasterized floating-label bitmaps keyed by text plus the flash flag.
     private var labelImageCache: [String: UIImage] = [:]
     /// Last label appearance applied to each entity, so geometry rebuilds only on change.
@@ -166,8 +167,9 @@ final class RaidSceneController: NSObject {
         worldRoot.addChildNode(aoeRing)
     }
 
-    /// Flat 5 ft white semicircle on the floor. Local `+X` is the inward arch;
+    /// Flat 20 ft white semicircle on the floor. Local `+X` is the inward arch;
     /// `updateEntranceMarker` yaws it so the flat edge stays flush with the entrance wall.
+    /// Inner 5 ft is solid 50% white; the outer band fades to 10% at 20 ft.
     private func configureEntranceMarker() {
         entranceMarker.geometry = makeEntranceSemicircleGeometry()
         entranceMarker.name = "entranceMarker"
@@ -187,7 +189,7 @@ final class RaidSceneController: NSObject {
             startZ: world.startZ,
             mapLength: mapLength,
             mapWidth: mapWidth,
-            radius: RaidMath.entranceMarkerRadius
+            radius: RaidMath.entranceOuterRadius
         )
         entranceMarker.position = SCNVector3(
             Float(center.x),
@@ -200,18 +202,23 @@ final class RaidSceneController: NSObject {
     }
 
     /// Semicircle disk in the local XZ plane, arching toward `+X` across `[-π/2, +π/2]`.
+    /// UVs map the 20 ft radius onto a square radial-gradient texture centred on `START`.
     private func makeEntranceSemicircleGeometry() -> SCNGeometry {
-        let radius = Float(RaidMath.entranceMarkerRadius)
-        let segments = 32
+        let radius = Float(RaidMath.entranceOuterRadius)
+        let segments = 64
         var vertices: [SCNVector3] = [SCNVector3(0, 0, 0)]
         var normals: [SCNVector3] = [SCNVector3(0, 1, 0)]
+        var texcoords: [CGPoint] = [CGPoint(x: 0.5, y: 0.5)]
         var indices: [Int32] = []
         let start = Float(-Double.pi / 2)
         let end = Float(Double.pi / 2)
         for index in 0...segments {
             let t = start + (end - start) * Float(index) / Float(segments)
-            vertices.append(SCNVector3(radius * cos(t), 0, radius * sin(t)))
+            let x = radius * cos(t)
+            let z = radius * sin(t)
+            vertices.append(SCNVector3(x, 0, z))
             normals.append(SCNVector3(0, 1, 0))
+            texcoords.append(entranceMarkerUV(x: x, z: z, radius: radius))
         }
         for index in 0..<segments {
             indices.append(contentsOf: [0, Int32(index + 2), Int32(index + 1)])
@@ -219,20 +226,77 @@ final class RaidSceneController: NSObject {
         let geometry = SCNGeometry(
             sources: [
                 SCNGeometrySource(vertices: vertices),
-                SCNGeometrySource(normals: normals)
+                SCNGeometrySource(normals: normals),
+                SCNGeometrySource(textureCoordinates: texcoords)
             ],
             elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)]
         )
         let material = SCNMaterial()
-        material.diffuse.contents = UIColor.white
+        material.diffuse.contents = entranceMarkerTexture
+        material.diffuse.wrapS = .clamp
+        material.diffuse.wrapT = .clamp
+        material.diffuse.mipFilter = .linear
         material.lightingModel = .constant
-        material.transparency = CGFloat(RaidMath.entranceMarkerOpacity)
         material.blendMode = .alpha
+        material.transparencyMode = .aOne
         material.writesToDepthBuffer = false
         material.readsFromDepthBuffer = true
         material.isDoubleSided = true
         geometry.materials = [material]
         return geometry
+    }
+
+    /// Local XZ → UV. Texture covers `[-R, R] × [-R, R]` with `START` at the centre.
+    private func entranceMarkerUV(x: Float, z: Float, radius: Float) -> CGPoint {
+        let diameter = max(radius * 2, 1e-6)
+        return CGPoint(
+            x: CGFloat((x + radius) / diameter),
+            y: CGFloat((z + radius) / diameter)
+        )
+    }
+
+    /// Square radial gradient: 50% white through 5 ft, linear fade to 10% at 20 ft, clear beyond.
+    private func makeEntranceMarkerTexture() -> UIImage {
+        let pixelSize = 1024
+        let bytesPerPixel = 4
+        let bytesPerRow = pixelSize * bytesPerPixel
+        var data = [UInt8](repeating: 0, count: pixelSize * bytesPerRow)
+        let outer = RaidMath.entranceOuterRadius
+        let diameter = outer * 2.0
+        for py in 0..<pixelSize {
+            for px in 0..<pixelSize {
+                let localX = (Double(px) + 0.5) / Double(pixelSize) * diameter - outer
+                let localZ = (Double(py) + 0.5) / Double(pixelSize) * diameter - outer
+                let alpha = RaidMath.entranceMarkerAlpha(distance: hypot(localX, localZ))
+                let channel = UInt8((min(max(alpha, 0), 1) * 255).rounded())
+                let offset = py * bytesPerRow + px * bytesPerPixel
+                data[offset] = channel
+                data[offset + 1] = channel
+                data[offset + 2] = channel
+                data[offset + 3] = channel
+            }
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard
+            let provider = CGDataProvider(data: Data(data) as CFData),
+            let image = CGImage(
+                width: pixelSize,
+                height: pixelSize,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo,
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+            )
+        else {
+            return UIImage()
+        }
+        return UIImage(cgImage: image)
     }
 
     private func rebuildMap(length: Double, width: Double, heightCap: Double) {
