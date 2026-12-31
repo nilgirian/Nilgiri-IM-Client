@@ -1599,4 +1599,16 @@ final class RaidMathTests: XCTestCase {
         let rotation = simd_float3x3(columns: (right, up, back))
         XCTAssertEqual(simd_determinant(rotation), 1, accuracy: 1e-5, "basis is not right-handed (\(context))")
     }
+
+    func testFirstPersonEyeHeightScalesWithPlayerModelHeight() {
+        XCTAssertEqual(RaidMath.firstPersonEyeHeight, 6.0 * 0.93, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonEyeHeight(modelHeight: nil), 5.58, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonEyeHeight(modelHeight: 6.0), 5.58, accuracy: 1e-9)
+        let arissaEye = RaidMath.firstPersonEyeHeight(modelHeight: 6.2)
+        XCTAssertEqual(arissaEye, 6.2 * 0.93, accuracy: 1e-9)
+        let look = RaidMath.firstPersonLookTarget(
+            playerX: 10, playerZ: 20, playerFacing: 0, orbitYaw: 0, pitch: 0, eyeHeight: arissaEye
+        )
+        XCTAssertEqual(look.y, arissaEye, accuracy: 1e-9)
+    }
 }

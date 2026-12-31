@@ -304,4 +304,42 @@ final class RaidCharacterAnimationTests: XCTestCase {
         XCTAssertEqual(animator.current, .death)
         XCTAssertEqual(animator.currentTime, library.clip(.death)?.duration ?? -1, accuracy: 1e-6)
     }
+
+    func testNewlySpawnedCorpsePlaysDeathFromStartAndHoldsEnd() throws {
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
+        let animator = RaidCharacterAnimator(randomIndex: { _ in 1 })
+        animator.update(
+            RaidAnimationObservation(
+                dt: 0, speed: 0, moveAngle: 0, isMoving: false,
+                animState: .death, isDead: true, hp: 0, playDeathFromStart: true
+            ),
+            library: library
+        )
+        XCTAssertEqual(animator.current, .death02)
+        XCTAssertEqual(animator.currentTime, 0, accuracy: 1e-6)
+        XCTAssertFalse(animator.isFading)
+
+        let duration = try XCTUnwrap(library.clip(.death02)?.duration)
+        XCTAssertGreaterThan(duration, 0.5)
+        animator.update(
+            RaidAnimationObservation(
+                dt: 0.2, speed: 0, moveAngle: 0, isMoving: false,
+                animState: .death, isDead: true, hp: 0
+            ),
+            library: library
+        )
+        XCTAssertEqual(animator.currentTime, 0.2, accuracy: 1e-6)
+
+        for _ in 0..<40 {
+            animator.update(
+                RaidAnimationObservation(
+                    dt: 0.2, speed: 0, moveAngle: 0, isMoving: false,
+                    animState: .death, isDead: true, hp: 0
+                ),
+                library: library
+            )
+        }
+        XCTAssertEqual(animator.current, .death02)
+        XCTAssertEqual(animator.currentTime, duration, accuracy: 1e-6)
+    }
 }
