@@ -657,7 +657,7 @@ final class RaidSceneController: NSObject {
         let body = SCNNode()
         body.name = "body"
         root.addChildNode(body)
-        if let model = characterModel(for: entity), let instance = RaidCharacterLibrary.shared.makeInstance(model) {
+        if let model = Self.characterModel(for: entity), let instance = RaidCharacterLibrary.shared.makeInstance(model) {
             characters[entity.id] = instance
             body.addChildNode(instance.root)
             let wedge = SCNNode(geometry: Self.makeFrontWedgeGeometry())

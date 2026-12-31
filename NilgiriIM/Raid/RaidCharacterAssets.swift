@@ -310,16 +310,32 @@ final class RaidCharacterLibrary {
         return out
     }
 
+    /// SceneKit stores these keyframe values as four doubles (boxed as a CGRect), while
+    /// `SCNVector3` is three floats on iOS. Read the four doubles directly.
+    static func components(_ value: Any) -> (Double, Double, Double, Double)? {
+        guard let boxed = value as? NSValue else { return nil }
+        let type = String(cString: boxed.objCType)
+        if type.contains("CGRect") {
+            var rect = CGRect.zero
+            boxed.getValue(&rect, size: MemoryLayout<CGRect>.size)
+            return (Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height))
+        }
+        if MemoryLayout<SCNVector4>.size == 4 * MemoryLayout<Float>.size {
+            var v = SCNVector4()
+            boxed.getValue(&v, size: MemoryLayout<SCNVector4>.size)
+            return (Double(v.x), Double(v.y), Double(v.z), Double(v.w))
+        }
+        return nil
+    }
+
     private static func vector3(_ value: Any) -> SIMD3<Float> {
-        var v = SCNVector3()
-        (value as? NSValue)?.getValue(&v)
-        return SIMD3(Float(v.x), Float(v.y), Float(v.z))
+        guard let c = components(value) else { return .zero }
+        return SIMD3(Float(c.0), Float(c.1), Float(c.2))
     }
 
     private static func quaternion(_ value: Any) -> simd_quatf {
-        var v = SCNVector4()
-        (value as? NSValue)?.getValue(&v)
-        return simd_normalize(simd_quatf(ix: Float(v.x), iy: Float(v.y), iz: Float(v.z), r: Float(v.w)))
+        guard let c = components(value) else { return simd_quatf(angle: 0, axis: SIMD3(0, 1, 0)) }
+        return simd_normalize(simd_quatf(ix: Float(c.0), iy: Float(c.1), iz: Float(c.2), r: Float(c.3)))
     }
 }
 

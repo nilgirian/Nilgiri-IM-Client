@@ -91,15 +91,39 @@ final class RaidCharacterAnimationTests: XCTestCase {
         }
     }
 
-    /// Rendered Arissa in the walk pose stays upright (head well above the feet).
-    func testArissaWalkPoseIsUpright() throws {
+    /// Sampled clip values must be real bone transforms (a bad NSValue decode produced ~1e17).
+    func testClipSamplesAreSane() throws {
         let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
-        let arissa = try XCTUnwrap(library.makeInstance(.arissa))
-        let walk = try XCTUnwrap(library.clip(.walk))
-        arissa.apply(pose: arissa.retargeter.retarget(walk.sample(at: walk.duration * 0.5)))
-        let head = try XCTUnwrap(arissa.bones["mixamorig_Head"])
-        let foot = try XCTUnwrap(arissa.bones["mixamorig_LeftFoot"])
-        XCTAssertGreaterThan(head.worldPosition.y - foot.worldPosition.y, 1.0)
+        for clip in RaidClip.allCases {
+            let data = try XCTUnwrap(library.clip(clip))
+            for time in [0.0, data.duration * 0.5, data.duration] {
+                let hips = try XCTUnwrap(data.sample(at: time)[RaidRetargeter.hips])
+                XCTAssertLessThan(simd_length(hips.position), 200, "\(clip.rawValue) hips \(hips.position)")
+                XCTAssertGreaterThan(hips.position.y, 5, "\(clip.rawValue) hips \(hips.position)")
+                XCTAssertEqual(simd_length(hips.rotation.vector), 1, accuracy: 0.01)
+            }
+        }
+    }
+
+    /// Both characters stay upright through walk, idle, melee, and strafe, and lie down at the end of death.
+    func testPosesAreUprightAndDeathLiesDown() throws {
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
+        for model in [RaidCharacterModel.paladin, .arissa] {
+            for clip in [RaidClip.idle, .walk, .melee, .strafeLeft, .spellCast] {
+                let character = try XCTUnwrap(library.makeInstance(model))
+                let data = try XCTUnwrap(library.clip(clip))
+                character.apply(pose: character.retargeter.retarget(data.sample(at: data.duration * 0.5)))
+                let head = try XCTUnwrap(character.bones["mixamorig_Head"])
+                let foot = try XCTUnwrap(character.bones["mixamorig_LeftFoot"])
+                XCTAssertGreaterThan(head.worldPosition.y - foot.worldPosition.y, 1.0, "\(model.rawValue) \(clip.rawValue)")
+                XCTAssertLessThan(abs(head.worldPosition.x), 3)
+            }
+            let character = try XCTUnwrap(library.makeInstance(model))
+            let death = try XCTUnwrap(library.clip(.death))
+            character.apply(pose: character.retargeter.retarget(death.sample(at: death.duration)))
+            let head = try XCTUnwrap(character.bones["mixamorig_Head"])
+            XCTAssertLessThan(head.worldPosition.y, 0.6, "\(model.rawValue) death end")
+        }
     }
 
     private func observation(
