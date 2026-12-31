@@ -345,7 +345,7 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(defaultHorizontal, 97, accuracy: 0.01)
 
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.maxCameraZoom), 20, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 450, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 248, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.maxCameraZoom, RaidMath.defaultThirdPersonRadius / 20, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.clampZoom(20), RaidMath.maxCameraZoom, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.clampZoom(0.1), RaidMath.minCameraZoom, accuracy: 1e-9)
@@ -378,7 +378,17 @@ final class RaidMathTests: XCTestCase {
                 + pow(widePose.y - targetY, 2)
                 + pow(widePose.z - playerZ, 2)
         )
-        XCTAssertEqual(wideRadius, 450, accuracy: 1e-5)
+        XCTAssertEqual(wideRadius, 248, accuracy: 1e-5)
+        let highestPose = RaidMath.thirdPersonCameraPose(
+            playerX: playerX,
+            playerZ: playerZ,
+            playerFacing: 0,
+            orbitYaw: 0,
+            elevation: RaidMath.thirdPersonPitchMax,
+            zoom: RaidMath.minCameraZoom
+        )
+        XCTAssertLessThanOrEqual(highestPose.y, 250.0)
+        XCTAssertGreaterThan(highestPose.y, 249.0)
 
         let closeTransform = RaidMath.makeLevelCameraTransform(
             from: SIMD3<Float>(Float(closePose.x), Float(closePose.y), Float(closePose.z)),
@@ -684,7 +694,7 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(horizontal, 97.0, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: 1), RaidMath.defaultThirdPersonRadius, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.maxCameraZoom), 20, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 450, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 248, accuracy: 1e-9)
     }
 
     func testCompassNeedleAngleCardinalHeadings() {

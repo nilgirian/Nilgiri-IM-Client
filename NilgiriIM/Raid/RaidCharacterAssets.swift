@@ -397,7 +397,7 @@ enum RaidCharacterModels {
     /// directional PBR shading and normal-map contrast.
     static let diffuseBoost: CGFloat = 2.5
     /// Conservative diffuse-based ambient fill so shadows stay readable without glowing.
-    static let emissionBoost: CGFloat = 0.45
+    static let emissionBoost: CGFloat = 0.36
 
     private static let logLock = NSLock()
     private static var loggedTextureModels: Set<RaidCharacterModel> = []
