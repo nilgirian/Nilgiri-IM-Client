@@ -70,6 +70,7 @@ final class RaidSession: ObservableObject {
     private var lastSentMove = (dx: 0.0, dz: 0.0)
     private var lastSentFacing: Double?
     var onDismiss: (() -> Void)?
+    var onLiveFrame: (() -> Void)?
     private var liveRaidId: String?
     private var autoReturnOnEnd = false
     private var returnTask: Task<Void, Never>?
@@ -708,6 +709,7 @@ final class RaidSession: ObservableObject {
         if mode == .live {
             world.expireAttackFlashes(now: Date().timeIntervalSince1970)
             sendLiveMoveIfNeeded()
+            onLiveFrame?()
         }
     }
 

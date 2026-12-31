@@ -26,7 +26,8 @@ final class RaidSceneController: NSObject {
     private var bossVnums: Set<Int> = []
     /// Displayed model height in game units, for nameplates.
     private var characterHeights: [String: Float] = [:]
-    private var lastPositions: [String: (x: Double, z: Double)] = [:]
+    private let motionSmoother = RaidEntityMotionSmoother()
+    private var latestWorld: RaidWorld?
     private var lastAnimationTime: [String: TimeInterval] = [:]
     /// True once a non-empty world frame has been applied; newly appearing corpses after that play their fall animation.
     private var hasAppliedInitialWorld = false
@@ -73,8 +74,11 @@ final class RaidSceneController: NSObject {
     }
 
     func apply(world: RaidWorld) {
+        latestWorld = world
         selfId = world.selfId
         let now = Date().timeIntervalSince1970
+        let tickInterval = 1.0 / max(world.tickHz, 1.0)
+        let interpolate = playMode == .live
         if world.map.length != mapLength || world.map.width != mapWidth || worldRoot.childNode(withName: "floor", recursively: false) == nil {
             mapLength = world.map.length
             mapWidth = world.map.width
@@ -95,7 +99,26 @@ final class RaidSceneController: NSObject {
                 worldRoot.addChildNode(node)
             }
             refreshCharacterModel(node: node, entity: entity)
-            update(node: node, entity: entity, flashing: world.isAttackFlashing(entity.id, now: now))
+            motionSmoother.ingest(
+                id: entity.id,
+                x: entity.x,
+                z: entity.z,
+                facing: entity.facing,
+                now: now,
+                tickInterval: tickInterval,
+                interpolate: interpolate
+            )
+            let motion = motionSmoother.sample(
+                id: entity.id,
+                fallbackX: entity.x,
+                fallbackZ: entity.z,
+                animState: entity.animState,
+                isFallen: entity.isFallen,
+                now: now,
+                tickInterval: tickInterval,
+                interpolate: interpolate
+            )
+            update(node: node, entity: entity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
         }
         for (id, node) in entityNodes where seen.contains(id) == false {
             node.removeFromParentNode()
@@ -105,14 +128,54 @@ final class RaidSceneController: NSObject {
             appliedLabelKeys[id] = nil
             characters[id] = nil
             characterHeights[id] = nil
-            lastPositions[id] = nil
+            motionSmoother.remove(id: id)
             lastAnimationTime[id] = nil
             playDeathFromStartIds.remove(id)
         }
 
+        updateTargetAndAoeRings(world: world, now: now, tickInterval: tickInterval, interpolate: interpolate)
+        hasAppliedInitialWorld = world.entities.isEmpty == false
+        updateCamera(world: world, now: now, tickInterval: tickInterval, interpolate: interpolate)
+        updateNameplateShadows()
+    }
+
+    /// Advances live-mode position interpolation and character animation at 60 Hz between 25 Hz server ticks.
+    func renderLiveFrame(now: TimeInterval = Date().timeIntervalSince1970) {
+        guard playMode == .live, let world = latestWorld else { return }
+        let tickInterval = 1.0 / max(world.tickHz, 1.0)
+        for entity in world.entities {
+            guard let node = entityNodes[entity.id] else { continue }
+            let motion = motionSmoother.sample(
+                id: entity.id,
+                fallbackX: entity.x,
+                fallbackZ: entity.z,
+                animState: entity.animState,
+                isFallen: entity.isFallen,
+                now: now,
+                tickInterval: tickInterval,
+                interpolate: true
+            )
+            update(node: node, entity: entity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
+        }
+        updateTargetAndAoeRings(world: world, now: now, tickInterval: tickInterval, interpolate: true)
+        updateCamera(world: world, now: now, tickInterval: tickInterval, interpolate: true)
+        updateNameplateShadows()
+    }
+
+    private func updateTargetAndAoeRings(world: RaidWorld, now: TimeInterval, tickInterval: TimeInterval, interpolate: Bool) {
         if let targeted = world.targetedId, let entity = world.entity(id: targeted) {
+            let motion = motionSmoother.sample(
+                id: entity.id,
+                fallbackX: entity.x,
+                fallbackZ: entity.z,
+                animState: entity.animState,
+                isFallen: entity.isFallen,
+                now: now,
+                tickInterval: tickInterval,
+                interpolate: interpolate
+            )
             targetRing.isHidden = false
-            targetRing.position = SCNVector3(Float(entity.x), 0.08, Float(entity.z))
+            targetRing.position = SCNVector3(Float(motion.x), 0.08, Float(motion.z))
             let scale = Float(max(entity.radius, entity.isBox ? entity.radius : entity.radius) + 0.6)
             targetRing.scale = SCNVector3(scale, 1, scale)
         } else {
@@ -127,10 +190,6 @@ final class RaidSceneController: NSObject {
         } else {
             aoeRing.isHidden = true
         }
-
-        hasAppliedInitialWorld = world.entities.isEmpty == false
-        updateCamera(world: world)
-        updateNameplateShadows()
     }
 
     func entityId(from hit: SCNHitTestResult) -> String? {
@@ -713,13 +772,13 @@ final class RaidSceneController: NSObject {
         return root
     }
 
-    private func update(node: SCNNode, entity: RaidEntity, flashing: Bool) {
-        node.position = SCNVector3(Float(entity.x), Float(entity.y), Float(entity.z))
+    private func update(node: SCNNode, entity: RaidEntity, motion: RaidSmoothedMotion, now: TimeInterval, flashing: Bool) {
+        node.position = SCNVector3(Float(motion.x), Float(entity.y), Float(motion.z))
         // Local +X must land on world `(cos(facing), 0, sin(facing))`.
         node.eulerAngles.y = Float(RaidMath.sceneKitYaw(facing: entity.facing))
         if let body = node.childNode(withName: "body", recursively: false) {
             if let character = characters[entity.id] {
-                updateCharacter(character, body: body, entity: entity)
+                updateCharacter(character, body: body, entity: entity, motion: motion, now: now)
             } else {
                 applyGeometry(body: body, entity: entity)
                 applyBodyPose(body: body, entity: entity)
@@ -835,7 +894,7 @@ final class RaidSceneController: NSObject {
     /// A missing model file falls back to the primitive stand-in.
     /// Sizes the model with the shared meters-to-units factor, stands it on the floor facing local +X,
     /// and advances its animation.
-    private func updateCharacter(_ character: RaidCharacterInstance, body: SCNNode, entity: RaidEntity) {
+    private func updateCharacter(_ character: RaidCharacterInstance, body: SCNNode, entity: RaidEntity, motion: RaidSmoothedMotion, now: TimeInterval) {
         // The node may already have been removed (death replaces a mob with a corpse).
         guard character.root.parent === body else { return }
         if body.geometry != nil {
@@ -855,7 +914,6 @@ final class RaidSceneController: NSObject {
         characterHeights[entity.id] = character.restHeight * scale
         placeCharacter(character, scale: scale, lift: 0)
 
-        let now = Date().timeIntervalSince1970
         let dt: Double
         if let last = lastAnimationTime[entity.id] {
             dt = min(max(now - last, 0), 0.25)
@@ -864,29 +922,13 @@ final class RaidSceneController: NSObject {
         }
         lastAnimationTime[entity.id] = now
 
-        var speed = 0.0
-        var moveAngle = 0.0
-        if let last = lastPositions[entity.id], dt > 1e-4 {
-            let dx = entity.x - last.x
-            let dz = entity.z - last.z
-            let distance = hypot(dx, dz)
-            if distance < 20 {
-                speed = distance / dt
-                let moveDirection = RaidMath.facing(dx: dx, dz: dz)
-                // Positive = toward the character's right (facing grows toward +Z from +X).
-                moveAngle = RaidMath.wrapAngle(moveDirection - entity.facing)
-            }
-        }
-        lastPositions[entity.id] = (entity.x, entity.z)
-        let moving = speed > 0.5 && entity.isFallen == false
-
         let fallen = entity.isFallen
         let playDeathFromStart = playDeathFromStartIds.remove(entity.id) != nil
         let observation = RaidAnimationObservation(
             dt: dt,
-            speed: speed,
-            moveAngle: moveAngle,
-            isMoving: moving,
+            speed: motion.speed,
+            moveAngle: motion.moveAngle,
+            isMoving: motion.isMoving,
             animState: entity.animState,
             isDead: fallen,
             hp: entity.hp,
@@ -1258,10 +1300,20 @@ final class RaidSceneController: NSObject {
         }
     }
 
-    private func updateCamera(world: RaidWorld) {
+    private func updateCamera(world: RaidWorld, now: TimeInterval, tickInterval: TimeInterval, interpolate: Bool) {
         guard let player = world.selfPlayer else { return }
-        let px = Float(player.x)
-        let pz = Float(player.z)
+        let motion = motionSmoother.sample(
+            id: player.id,
+            fallbackX: player.x,
+            fallbackZ: player.z,
+            animState: player.animState,
+            isFallen: player.isFallen,
+            now: now,
+            tickInterval: tickInterval,
+            interpolate: interpolate
+        )
+        let px = Float(motion.x)
+        let pz = Float(motion.z)
         cameraNode.camera?.projectionDirection = .horizontal
 
         if cameraMode == .firstPerson {
@@ -1269,8 +1321,8 @@ final class RaidSceneController: NSObject {
             let eyeHeight = RaidMath.firstPersonEyeHeight(modelHeight: characterHeights[player.id].map(Double.init))
             let eye = Float(eyeHeight)
             let look = RaidMath.firstPersonLookTarget(
-                playerX: player.x,
-                playerZ: player.z,
+                playerX: motion.x,
+                playerZ: motion.z,
                 playerFacing: player.facing,
                 orbitYaw: Double(orbitYaw),
                 pitch: Double(orbitPitch),

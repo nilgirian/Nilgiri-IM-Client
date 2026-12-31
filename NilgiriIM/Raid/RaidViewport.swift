@@ -57,6 +57,10 @@ struct RaidViewport: UIViewRepresentable {
         context.coordinator.controller.onTapEntity = { id in
             session.tapEntity(id)
         }
+        let coordinator = context.coordinator
+        session.onLiveFrame = { [weak coordinator] in
+            coordinator?.controller.renderLiveFrame()
+        }
         context.coordinator.controller.apply(world: session.world)
         view.pointOfView = context.coordinator.controller.cameraNode
     }

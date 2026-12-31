@@ -220,3 +220,191 @@ final class RaidCharacterAnimator {
         return RaidRetargeter.blend(from: from, to: pose, weight: weight)
     }
 }
+
+
+/// Interpolated position and smoothed locomotion sampled at render rate (e.g. 60 Hz)
+/// from discrete authoritative updates (e.g. 25 Hz live server ticks).
+struct RaidSmoothedMotion: Equatable {
+    var x: Double
+    var z: Double
+    var speed: Double
+    var moveAngle: Double
+    var isMoving: Bool
+}
+
+/// Pure, rendering-free live position interpolator and velocity smoother.
+/// Prevents 60 Hz render frames between 25 Hz server ticks from seeing zero displacement
+/// (which would flip the animator Idle↔Walk every frame and spike speed to 2× on tick arrival).
+final class RaidEntityMotionSmoother {
+    private struct Entry {
+        var prevX: Double
+        var prevZ: Double
+        var targetX: Double
+        var targetZ: Double
+        var segmentStart: TimeInterval
+        var duration: TimeInterval
+        var lastMoveAt: TimeInterval?
+        var speed: Double
+        var moveAngle: Double
+        var lastIngestAt: TimeInterval
+    }
+
+    private var entries: [String: Entry] = [:]
+
+    func remove(id: String) {
+        entries.removeValue(forKey: id)
+    }
+
+    func removeAll() {
+        entries.removeAll()
+    }
+
+    func ingest(
+        id: String,
+        x: Double,
+        z: Double,
+        facing: Double,
+        now: TimeInterval,
+        tickInterval: TimeInterval,
+        interpolate: Bool
+    ) {
+        let clampedInterval = max(tickInterval, 0.01)
+        guard var entry = entries[id] else {
+            entries[id] = Entry(
+                prevX: x,
+                prevZ: z,
+                targetX: x,
+                targetZ: z,
+                segmentStart: now,
+                duration: clampedInterval,
+                lastMoveAt: nil,
+                speed: 0,
+                moveAngle: 0,
+                lastIngestAt: now
+            )
+            return
+        }
+
+        let dx = x - entry.targetX
+        let dz = z - entry.targetZ
+        let dist = hypot(dx, dz)
+
+        if dist >= 20 {
+            // Teleport or respawn: snap immediately without velocity spike.
+            entry.prevX = x
+            entry.prevZ = z
+            entry.targetX = x
+            entry.targetZ = z
+            entry.segmentStart = now
+            entry.duration = clampedInterval
+            entry.lastMoveAt = nil
+            entry.speed = 0
+            entry.moveAngle = 0
+            entry.lastIngestAt = now
+            entries[id] = entry
+            return
+        }
+
+        if !interpolate {
+            let dt = now - entry.lastIngestAt
+            if dt > 1e-4 {
+                let speed = dist / dt
+                entry.speed = speed
+                if dist > 1e-4 {
+                    entry.moveAngle = RaidMath.wrapAngle(RaidMath.facing(dx: dx, dz: dz) - facing)
+                    entry.lastMoveAt = now
+                }
+            }
+            entry.prevX = x
+            entry.prevZ = z
+            entry.targetX = x
+            entry.targetZ = z
+            entry.segmentStart = now
+            entry.duration = clampedInterval
+            entry.lastIngestAt = now
+            entries[id] = entry
+            return
+        }
+
+        // Live mode: only start a new interpolation segment when the authoritative server position changes.
+        if dist > 1e-4 {
+            let cur = interpolatedPosition(entry: entry, now: now)
+            let sampleDt: TimeInterval
+            if let lastMove = entry.lastMoveAt {
+                sampleDt = min(max(now - lastMove, clampedInterval * 0.5), 0.25)
+            } else {
+                sampleDt = clampedInterval
+            }
+            entry.prevX = cur.x
+            entry.prevZ = cur.z
+            entry.targetX = x
+            entry.targetZ = z
+            entry.segmentStart = now
+            entry.duration = clampedInterval
+            entry.speed = dist / sampleDt
+            entry.moveAngle = RaidMath.wrapAngle(RaidMath.facing(dx: dx, dz: dz) - facing)
+            entry.lastMoveAt = now
+        }
+        entry.lastIngestAt = now
+        entries[id] = entry
+    }
+
+    func sample(
+        id: String,
+        fallbackX: Double,
+        fallbackZ: Double,
+        animState: RaidAnimState,
+        isFallen: Bool,
+        now: TimeInterval,
+        tickInterval: TimeInterval,
+        interpolate: Bool
+    ) -> RaidSmoothedMotion {
+        guard let entry = entries[id] else {
+            return RaidSmoothedMotion(x: fallbackX, z: fallbackZ, speed: 0, moveAngle: 0, isMoving: false)
+        }
+        let pos = interpolate ? interpolatedPosition(entry: entry, now: now) : (x: entry.targetX, z: entry.targetZ)
+        if isFallen {
+            return RaidSmoothedMotion(x: pos.x, z: pos.z, speed: 0, moveAngle: 0, isMoving: false)
+        }
+        if !interpolate {
+            let moving = entry.speed > 0.5
+            return RaidSmoothedMotion(
+                x: pos.x,
+                z: pos.z,
+                speed: moving ? entry.speed : 0,
+                moveAngle: entry.moveAngle,
+                isMoving: moving
+            )
+        }
+        let hold = max(tickInterval * 2.5, 0.12)
+        let withinHold = entry.lastMoveAt.map { (now - $0) <= hold } ?? false
+        if withinHold && entry.speed > 0.5 {
+            return RaidSmoothedMotion(
+                x: pos.x,
+                z: pos.z,
+                speed: entry.speed,
+                moveAngle: entry.moveAngle,
+                isMoving: true
+            )
+        }
+        if animState == .walk {
+            return RaidSmoothedMotion(
+                x: pos.x,
+                z: pos.z,
+                speed: RaidCharacterAnimator.referenceWalkSpeed,
+                moveAngle: entry.moveAngle,
+                isMoving: true
+            )
+        }
+        return RaidSmoothedMotion(x: pos.x, z: pos.z, speed: 0, moveAngle: entry.moveAngle, isMoving: false)
+    }
+
+    private func interpolatedPosition(entry: Entry, now: TimeInterval) -> (x: Double, z: Double) {
+        guard entry.duration > 1e-6 else { return (entry.targetX, entry.targetZ) }
+        let t = min(max((now - entry.segmentStart) / entry.duration, 0), 1)
+        return (
+            entry.prevX + (entry.targetX - entry.prevX) * t,
+            entry.prevZ + (entry.targetZ - entry.prevZ) * t
+        )
+    }
+}
