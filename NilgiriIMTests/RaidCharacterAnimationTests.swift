@@ -26,12 +26,89 @@ final class RaidCharacterAnimationTests: XCTestCase {
     }
 
     func testModelChoice() {
-        XCTAssertEqual(RaidSceneController.characterModel(for: entity(kind: .player, modelId: "player_human")), .paladin)
-        XCTAssertEqual(RaidSceneController.characterModel(for: entity(kind: .player, modelId: "player_female")), .arissa)
-        XCTAssertEqual(RaidSceneController.characterModel(for: entity(kind: .mob, modelId: "npc_fido")), .genericNPC)
-        XCTAssertEqual(RaidSceneController.characterModel(for: entity(kind: .mob, modelId: "boss_spider", flags: [RaidFlag.boss])), .genericNPC)
-        XCTAssertEqual(RaidSceneController.characterModel(for: entity(kind: .corpse, modelId: "npc_fido")), .genericNPC)
-        XCTAssertNil(RaidSceneController.characterModel(for: entity(kind: .item, modelId: "item_coin")))
+        func model(_ kind: RaidEntityKind, _ modelId: String, sex: String? = nil, flags: [String] = [], id: String = "e", sandbox: Bool = false) -> RaidCharacterModel? {
+            var e = entity(kind: kind, modelId: modelId, flags: flags, id: id)
+            e.sex = sex
+            return RaidCharacterModels.model(for: e, sandbox: sandbox)
+        }
+        XCTAssertEqual(model(.player, "player_human"), .paladin)
+        XCTAssertEqual(model(.player, "player_human", sex: "male"), .paladin)
+        XCTAssertEqual(model(.player, "player_human", sex: "female"), .arissa)
+        XCTAssertEqual(model(.player, "player_human", sex: "Female"), .arissa)
+        XCTAssertEqual(model(.player, "player_human", sex: "neutral"), .paladin)
+        XCTAssertEqual(model(.player, "player_female"), .arissa)
+        XCTAssertEqual(model(.player, "player_female", sex: "male"), .paladin)
+        XCTAssertEqual(model(.player, "player_human", sex: "female", sandbox: true), .paladin)
+        XCTAssertEqual(model(.mob, "npc_fido"), .genericNPC)
+        XCTAssertEqual(model(.mob, "boss_spider", flags: [RaidFlag.boss]), .genericNPC)
+        XCTAssertEqual(model(.corpse, "npc_fido"), .genericNPC)
+        XCTAssertEqual(model(.corpse, "corpse", sex: "female", id: "corpse-42"), .arissa)
+        XCTAssertNil(model(.item, "item_coin"))
+    }
+
+    func testSexDecodesFromWire() throws {
+        let json = """
+        {"id":"p1","kind":"player","label":"A","x":0,"z":0,"radius":2,"height":6,"model_id":"player_human","anim_state":"idle","flags":[],"sex":"female"}
+        """
+        let dto = try JSONDecoder().decode(RaidEntityDTO.self, from: Data(json.utf8))
+        XCTAssertEqual(dto.sex, "female")
+        XCTAssertEqual(dto.asEntity().sex, "female")
+        let plain = json.replacingOccurrences(of: "female", with: "male")
+        let none = try JSONDecoder().decode(RaidEntityDTO.self, from: Data(plain.utf8))
+        XCTAssertEqual(none.sex, "male")
+    }
+
+    func testUniformScaleAndBossSize() throws {
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
+        let units = RaidCharacterModels.unitsPerMeter
+        XCTAssertEqual(1.73 * units, 6, accuracy: 1e-4)
+        let paladin = try XCTUnwrap(library.makeInstance(.paladin))
+        XCTAssertEqual(paladin.restHeight * units, 6, accuracy: 0.1)
+        if let arissa = library.makeInstance(.arissa) {
+            XCTAssertEqual(arissa.restHeight * units, 6.2, accuracy: 0.25)
+        }
+        if let npc = library.makeInstance(.genericNPC) {
+            XCTAssertEqual(npc.restHeight * units, 8.3, accuracy: 0.4)
+        }
+        var boss = entity(kind: .mob, modelId: "boss_spider", flags: [RaidFlag.boss])
+        boss.height = 10
+        XCTAssertEqual(RaidCharacterModels.sizeMultiplier(boss), 2)
+        var corpse = entity(kind: .corpse, modelId: "boss_spider", id: "corpse-16004")
+        corpse.height = 10
+        corpse.vnum = 16004
+        XCTAssertEqual(RaidCharacterModels.sizeMultiplier(corpse), 2)
+        var fido = entity(kind: .mob, modelId: "npc_fido")
+        fido.height = 5
+        XCTAssertEqual(RaidCharacterModels.sizeMultiplier(fido), 1)
+    }
+
+    func testGenericNpcDeathLift() {
+        for clip in RaidClip.deathVariants {
+            let end = RaidCharacterModels.genericDeathEndY[clip] ?? 0
+            XCTAssertLessThan(end, -0.4)
+            XCTAssertEqual(end + RaidCharacterModels.deathLift(model: .genericNPC, clip: clip, time: 3, duration: 3), 0, accuracy: 1e-5)
+            XCTAssertEqual(RaidCharacterModels.deathLift(model: .genericNPC, clip: clip, time: 0, duration: 3), 0)
+            XCTAssertEqual(RaidCharacterModels.deathLift(model: .genericNPC, clip: clip, time: 1.5, duration: 3), 0)
+            XCTAssertEqual(RaidCharacterModels.deathLift(model: .paladin, clip: clip, time: 3, duration: 3), 0)
+        }
+        XCTAssertEqual(RaidCharacterModels.deathLift(model: .genericNPC, clip: .idle, time: 1, duration: 1), 0)
+    }
+
+    func testMaterialsAreNonMetalAndLit() throws {
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
+        for model in RaidCharacterModel.allCases {
+            guard let instance = library.makeInstance(model) else { continue }
+            var count = 0
+            instance.root.enumerateHierarchy { node, _ in
+                for material in node.geometry?.materials ?? [] {
+                    count += 1
+                    XCTAssertEqual((material.metalness.contents as? NSNumber)?.doubleValue ?? -1, 0, model.rawValue)
+                    XCTAssertNotNil(material.emission.contents, model.rawValue)
+                    XCTAssertGreaterThan(material.emission.intensity, 0, model.rawValue)
+                }
+            }
+            XCTAssertGreaterThan(count, 0, model.rawValue)
+        }
     }
 
     func testBundledAssetsLoad() throws {

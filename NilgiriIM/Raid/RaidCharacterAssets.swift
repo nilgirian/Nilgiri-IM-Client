@@ -87,7 +87,7 @@ struct RaidClipData {
 
     /// Pose of every animated bone at `time` seconds (clamped to the clip).
     func sample(at time: Double) -> [String: RaidBonePose] {
-        let u = duration > 0 ? time / duration : 0
+        let u = duration > 0 && time.isFinite ? time / duration : 0
         var out: [String: RaidBonePose] = [:]
         out.reserveCapacity(tracks.count)
         for (bone, track) in tracks {
@@ -266,6 +266,7 @@ final class RaidCharacterLibrary {
         for child in scene.rootNode.childNodes {
             container.addChildNode(child)
         }
+        RaidCharacterModels.brighten(container)
         return RaidCharacterInstance(
             model: model,
             root: container,
@@ -371,9 +372,90 @@ final class RaidCharacterInstance {
     func apply(pose: [String: RaidBonePose]) {
         for (bone, p) in pose {
             guard let node = bones[bone] else { continue }
-            node.orientation = SCNVector4(p.rotation.imag.x, p.rotation.imag.y, p.rotation.imag.z, p.rotation.real)
-            if bone == RaidRetargeter.hips {
+            // Skip bad samples instead of writing NaN transforms into the scene.
+            let q = p.rotation
+            guard q.real.isFinite, q.imag.x.isFinite, q.imag.y.isFinite, q.imag.z.isFinite else { continue }
+            node.orientation = SCNVector4(q.imag.x, q.imag.y, q.imag.z, q.real)
+            if bone == RaidRetargeter.hips, p.position.x.isFinite, p.position.y.isFinite, p.position.z.isFinite {
                 node.position = SCNVector3(p.position.x, p.position.y, p.position.z)
+            }
+        }
+    }
+}
+
+/// Shared sizing, model choice, death lift, and material fixes for the Mixamo characters.
+enum RaidCharacterModels {
+    /// One meters-to-game-units factor for every model, so their real relative heights are kept.
+    static let paladinHeightMeters: Float = 1.73
+    static let normalMobHeight: Double = 5
+    static var unitsPerMeter: Float { Float(RaidMath.playerHeight) / paladinHeightMeters }
+
+    /// Model-space lowest point (meters) of each generic NPC death clip's final frame.
+    static let genericDeathEndY: [RaidClip: Float] = [.death: -0.440, .death02: -0.460, .death03: -0.478]
+
+    /// Extra emission from the diffuse texture so dark textures stay readable under the raid lights.
+    static let emissionBoost: CGFloat = 1.8
+
+    static func scale(multiplier: Float = 1) -> Float { unitsPerMeter * multiplier }
+
+    /// Bosses keep the relative size of their primitive: boss cone 10 vs. mob cone 5.
+    static func sizeMultiplier(_ entity: RaidEntity, bossVnums: Set<Int> = []) -> Float {
+        if entity.kind == .mob, entity.isBoss {
+            return entity.height > 0 ? max(Float(entity.height / normalMobHeight), 1) : 2
+        }
+        if entity.kind == .corpse, entity.isPlayerCorpse == false {
+            if entity.isBoss || entity.vnum == 16004 { return 2 }
+            if let vnum = entity.vnum, bossVnums.contains(vnum) { return 2 }
+            return entity.height >= RaidMath.bossDefaultHeight ? 2 : 1
+        }
+        return 1
+    }
+
+    /// Players: `female` → Arissa; male, neutral, missing, or sandbox → Paladin.
+    /// `model_id` naming a female is kept as an extra hint. Mobs, the boss, and mob corpses → generic NPC.
+    static func model(for entity: RaidEntity, sandbox: Bool) -> RaidCharacterModel? {
+        let playerLike = entity.kind == .player || entity.isPlayerCorpse
+        if playerLike {
+            if sandbox { return .paladin }
+            let sex = entity.sex?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if sex == "female" { return .arissa }
+            if sex == nil || sex == "" {
+                let id = entity.modelId.lowercased()
+                if id.contains("female") || id.contains("arissa") { return .arissa }
+            }
+            return .paladin
+        }
+        switch entity.kind {
+        case .mob, .corpse: return .genericNPC
+        default: return nil
+        }
+    }
+
+    /// Upward offset in model meters that puts the generic NPC's last death frame on the floor.
+    /// Eases in over the second half of the fall; a corpse held at the end is fully raised.
+    static func deathLift(model: RaidCharacterModel, clip: RaidClip, time: Double, duration: Double) -> Float {
+        guard model == .genericNPC, let endY = genericDeathEndY[clip] else { return 0 }
+        let full = max(-endY, 0)
+        guard duration > 0, time.isFinite else { return full }
+        let t = Float(min(max((time / duration - 0.5) / 0.5, 0), 1))
+        return full * t * t * (3 - 2 * t)
+    }
+
+    /// Material-level fix: the USD files author metalness 0.5 on the Paladin and generic NPC, which
+    /// SceneKit renders as dark metal without an environment map. Treat them as non-metal, and add
+    /// part of the diffuse texture as emission so every model stays clearly lit. Raid lights unchanged.
+    static func brighten(_ root: SCNNode) {
+        root.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            for material in geometry.materials {
+                material.lightingModel = .physicallyBased
+                material.metalness.contents = NSNumber(value: 0)
+                if material.diffuse.contents != nil {
+                    material.emission.contents = material.diffuse.contents
+                    material.emission.intensity = emissionBoost
+                }
+                // The Paladin diffuse texture is authored very dark; lift shadows without blowing out highlights.
+                material.shaderModifiers = [.fragment: "_output.color.rgb = pow(max(_output.color.rgb, vec3(0.0)), vec3(0.62));"]
             }
         }
     }

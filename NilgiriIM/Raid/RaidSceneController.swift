@@ -19,6 +19,12 @@ final class RaidSceneController: NSObject {
     private var selfId = ""
     /// Animated Mixamo bodies by entity id. Missing entries fall back to cylinders / cones.
     private var characters: [String: RaidCharacterInstance] = [:]
+    /// Sandbox players are always the Paladin; live players follow `sex`.
+    var playMode: RaidPlayMode = .sandbox
+    /// Boss vnums seen alive, so a boss corpse keeps the boss size after the boss flag is gone.
+    private var bossVnums: Set<Int> = []
+    /// Displayed model height in game units, for nameplates.
+    private var characterHeights: [String: Float] = [:]
     private var lastPositions: [String: (x: Double, z: Double)] = [:]
     private var lastAnimationTime: [String: TimeInterval] = [:]
     private var westWall: SCNNode?
@@ -72,6 +78,7 @@ final class RaidSceneController: NSObject {
                 entityNodes[entity.id] = node
                 worldRoot.addChildNode(node)
             }
+            refreshCharacterModel(node: node, entity: entity)
             update(node: node, entity: entity, flashing: world.isAttackFlashing(entity.id, now: now))
         }
         for (id, node) in entityNodes where seen.contains(id) == false {
@@ -80,6 +87,7 @@ final class RaidSceneController: NSObject {
             bodyKeys[id] = nil
             appliedLabelKeys[id] = nil
             characters[id] = nil
+            characterHeights[id] = nil
             lastPositions[id] = nil
             lastAnimationTime[id] = nil
         }
@@ -657,7 +665,8 @@ final class RaidSceneController: NSObject {
         let body = SCNNode()
         body.name = "body"
         root.addChildNode(body)
-        if let model = Self.characterModel(for: entity), let instance = RaidCharacterLibrary.shared.makeInstance(model) {
+        if let model = RaidCharacterModels.model(for: entity, sandbox: playMode == .sandbox),
+           let instance = RaidCharacterLibrary.shared.makeInstance(model) {
             characters[entity.id] = instance
             body.addChildNode(instance.root)
             let wedge = SCNNode(geometry: Self.makeFrontWedgeGeometry())
@@ -707,7 +716,8 @@ final class RaidSceneController: NSObject {
             if entity.isFallen {
                 labelY = Float(entity.radius * 2) + Self.labelClearance + planeHeight / 2
             } else {
-                labelY = Float(entity.height) + Self.labelClearance + planeHeight / 2
+                let top = characterHeights[entity.id] ?? Float(entity.height)
+                labelY = top + Self.labelClearance + planeHeight / 2
             }
             label.position = SCNVector3(0, labelY, 0)
         }
@@ -725,45 +735,48 @@ final class RaidSceneController: NSObject {
 
     // MARK: - Mixamo characters
 
+    /// Swaps the model if the wanted one changed, for example when `sex` arrives after the first frame.
+    private func refreshCharacterModel(node: SCNNode, entity: RaidEntity) {
+        guard let current = characters[entity.id],
+              let wanted = RaidCharacterModels.model(for: entity, sandbox: playMode == .sandbox),
+              wanted != current.model,
+              let body = node.childNode(withName: "body", recursively: false) else { return }
+        current.root.removeFromParentNode()
+        characters[entity.id] = nil
+        characterHeights[entity.id] = nil
+        if let replacement = RaidCharacterLibrary.shared.makeInstance(wanted) {
+            characters[entity.id] = replacement
+            body.addChildNode(replacement.root)
+        } else {
+            bodyKeys[entity.id] = nil
+        }
+    }
+
     /// Which Mixamo model an entity uses, or nil for the cylinder / cone / box stand-in.
     /// Players: female → Arissa, male or unknown (including the sandbox) → Paladin.
     /// NPCs and mobs, including the boss and their corpses → generic NPC.
     /// A missing model file falls back to the primitive stand-in.
-    static func characterModel(for entity: RaidEntity) -> RaidCharacterModel? {
-        switch entity.kind {
-        case .player:
-            return playerModel(modelId: entity.modelId)
-        case .mob:
-            return .genericNPC
-        case .corpse:
-            return entity.isPlayerCorpse ? playerModel(modelId: entity.modelId) : .genericNPC
-        case .item, .obstacle:
-            return nil
-        }
-    }
-
-    /// The raid protocol has no sex field today. Honor `model_id` if it ever names one; otherwise Paladin.
-    static func playerModel(modelId: String) -> RaidCharacterModel {
-        let id = modelId.lowercased()
-        if id.contains("female") || id.contains("arissa") {
-            return .arissa
-        }
-        return .paladin
-    }
-
-    /// Sizes the model to the entity height, stands it on the floor facing local +X, and advances its animation.
+    /// Sizes the model with the shared meters-to-units factor, stands it on the floor facing local +X,
+    /// and advances its animation.
     private func updateCharacter(_ character: RaidCharacterInstance, body: SCNNode, entity: RaidEntity) {
+        // The node may already have been removed (death replaces a mob with a corpse).
+        guard character.root.parent === body else { return }
         if body.geometry != nil {
             body.geometry = nil
         }
         bodyKeys[entity.id] = "character"
         body.eulerAngles = SCNVector3Zero
         body.position = SCNVector3Zero
-        let scale = Float(entity.height) / character.restHeight
+        if entity.kind == .mob, entity.isBoss, let vnum = entity.vnum {
+            bossVnums.insert(vnum)
+        }
+        let multiplier = RaidCharacterModels.sizeMultiplier(entity, bossVnums: bossVnums)
+        let scale = RaidCharacterModels.scale(multiplier: multiplier)
         character.root.scale = SCNVector3(scale, scale, scale)
         // The model faces +Z; local +X is the facing direction, so yaw it by +90°.
         character.root.eulerAngles = SCNVector3(0, Float.pi / 2, 0)
-        character.root.position = SCNVector3(0, -character.footOffset * scale, 0)
+        characterHeights[entity.id] = character.restHeight * scale
+        placeCharacter(character, scale: scale, lift: 0)
 
         let now = Date().timeIntervalSince1970
         let dt: Double
@@ -804,7 +817,17 @@ final class RaidSceneController: NSObject {
         if let pose = character.animator.pose(library: .shared) {
             character.apply(pose: character.retargeter.retarget(pose))
         }
+        let animator = character.animator
+        let clip = animator.liftClip
+        let duration = RaidCharacterLibrary.shared.clip(clip)?.duration ?? 0
+        let lift = RaidCharacterModels.deathLift(model: character.model, clip: clip, time: animator.liftTime, duration: duration)
+        placeCharacter(character, scale: scale, lift: lift)
         applyCharacterTint(character, entity: entity)
+    }
+
+    private func placeCharacter(_ character: RaidCharacterInstance, scale: Float, lift: Float) {
+        let safeLift = lift.isFinite ? lift : 0
+        character.root.position = SCNVector3(0, (-character.footOffset + safeLift) * scale, 0)
     }
 
     /// Petrified characters turn gray; otherwise keep the model's own materials.

@@ -41,9 +41,10 @@ struct RaidEntityDTO: Codable, Equatable {
     var mv: Double?
     var maxMv: Double?
     var vnum: Int?
+    var sex: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, label, keyword, x, y, z, facing, radius, height, flags, hp, mana, mv, vnum
+        case id, kind, label, keyword, x, y, z, facing, radius, height, flags, hp, mana, mv, vnum, sex
         case modelId = "model_id"
         case animState = "anim_state"
         case maxHp = "max_hp"
@@ -71,7 +72,8 @@ struct RaidEntityDTO: Codable, Equatable {
         maxMana: Double? = nil,
         mv: Double? = nil,
         maxMv: Double? = nil,
-        vnum: Int? = nil
+        vnum: Int? = nil,
+        sex: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -93,6 +95,7 @@ struct RaidEntityDTO: Codable, Equatable {
         self.mv = mv
         self.maxMv = maxMv
         self.vnum = vnum
+        self.sex = sex
     }
 
     init(from decoder: Decoder) throws {
@@ -117,6 +120,7 @@ struct RaidEntityDTO: Codable, Equatable {
         mv = try container.decodeIfPresent(Double.self, forKey: .mv)
         maxMv = try container.decodeIfPresent(Double.self, forKey: .maxMv)
         vnum = try container.decodeIfPresent(Int.self, forKey: .vnum)
+        sex = try container.decodeIfPresent(String.self, forKey: .sex)
     }
 
     func asEntity() -> RaidEntity {
@@ -140,7 +144,8 @@ struct RaidEntityDTO: Codable, Equatable {
             maxMana: maxMana,
             mv: mv,
             maxMv: maxMv,
-            vnum: vnum
+            vnum: vnum,
+            sex: sex
         )
     }
 
@@ -165,7 +170,8 @@ struct RaidEntityDTO: Codable, Equatable {
             maxMana: entity.maxMana,
             mv: entity.mv,
             maxMv: entity.maxMv,
-            vnum: entity.vnum
+            vnum: entity.vnum,
+            sex: entity.sex
         )
     }
 }
