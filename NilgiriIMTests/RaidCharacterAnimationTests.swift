@@ -442,4 +442,142 @@ final class RaidCharacterAnimationTests: XCTestCase {
         XCTAssertEqual(motion.x, 500, accuracy: 1e-6)
         XCTAssertFalse(motion.isMoving)
     }
+
+    func testLiveMotionSmootherWithJittery25HzTicksIsMonotonicAndBlendsCorrections() {
+        let smoother = RaidEntityMotionSmoother()
+        let tickInterval = 1.0 / 25.0
+        let renderDt = 1.0 / 60.0
+        let walkSpeed = RaidMath.walkSpeed
+        let dirX = cos(0.6)
+        let dirZ = sin(0.6)
+
+        // Realistic jittery arrival gaps around 40 ms (25..56 ms) for 25 Hz server ticks.
+        let arrivalGaps: [TimeInterval] = [
+            0.028, 0.052, 0.034, 0.048, 0.025, 0.056, 0.040, 0.033, 0.049, 0.036,
+            0.045, 0.031, 0.050, 0.038, 0.042, 0.029, 0.054, 0.037, 0.043, 0.040
+        ]
+        var tickTimes: [TimeInterval] = []
+        var accum: TimeInterval = 0
+        for gap in arrivalGaps {
+            accum += gap
+            tickTimes.append(accum)
+        }
+
+        var serverX = 10.0
+        var serverZ = 250.0
+        smoother.ingest(id: "p1", x: serverX, z: serverZ, facing: 0.6, now: 0, tickInterval: tickInterval, interpolate: true)
+
+        var nextTickIndex = 0
+        var prevProj = serverX * dirX + serverZ * dirZ
+        let totalFrames = Int(ceil((accum + 0.05) / renderDt))
+        for frame in 1...totalFrames {
+            let now = Double(frame) * renderDt
+            while nextTickIndex < tickTimes.count && now + 1e-9 >= tickTimes[nextTickIndex] {
+                serverX += walkSpeed * tickInterval * dirX
+                serverZ += walkSpeed * tickInterval * dirZ
+                smoother.ingest(
+                    id: "p1",
+                    x: serverX,
+                    z: serverZ,
+                    facing: 0.6,
+                    now: tickTimes[nextTickIndex],
+                    tickInterval: tickInterval,
+                    interpolate: true
+                )
+                nextTickIndex += 1
+            }
+            let motion = smoother.sample(
+                id: "p1",
+                fallbackX: serverX,
+                fallbackZ: serverZ,
+                animState: .walk,
+                isFallen: false,
+                now: now,
+                tickInterval: tickInterval,
+                interpolate: true
+            )
+            let proj = motion.x * dirX + motion.z * dirZ
+            XCTAssertGreaterThanOrEqual(proj, prevProj - 1e-6, "Backward step at frame \(frame)")
+            prevProj = proj
+        }
+
+        // Small server correction (< 20 ft) blends over the segment instead of snapping in 1 frame.
+        let correctionTime = accum + 0.15
+        let settled = smoother.sample(
+            id: "p1", fallbackX: serverX, fallbackZ: serverZ,
+            animState: .idle, isFallen: false, now: correctionTime,
+            tickInterval: tickInterval, interpolate: true
+        )
+        let correctedX = settled.x - 2.0
+        smoother.ingest(id: "p1", x: correctedX, z: settled.z, facing: 0.6, now: correctionTime, tickInterval: tickInterval, interpolate: true)
+        let mid = smoother.sample(
+            id: "p1", fallbackX: correctedX, fallbackZ: settled.z,
+            animState: .idle, isFallen: false, now: correctionTime + 0.02,
+            tickInterval: tickInterval, interpolate: true
+        )
+        XCTAssertLessThan(mid.x, settled.x - 0.1)
+        XCTAssertGreaterThan(mid.x, correctedX + 0.1)
+
+        // Teleport / respawn (>= 20 ft) still hard-snaps immediately.
+        let snapTime = correctionTime + 0.10
+        smoother.ingest(id: "p1", x: correctedX + 25.0, z: settled.z, facing: 0.6, now: snapTime, tickInterval: tickInterval, interpolate: true)
+        let snapped = smoother.sample(
+            id: "p1", fallbackX: correctedX + 25.0, fallbackZ: settled.z,
+            animState: .idle, isFallen: false, now: snapTime,
+            tickInterval: tickInterval, interpolate: true
+        )
+        XCTAssertEqual(snapped.x, correctedX + 25.0, accuracy: 1e-6)
+    }
+
+    func testLiveThirdPersonCameraTracksSmoothedPlayerWithoutRelativeSnap() throws {
+        let controller = RaidSceneController()
+        controller.playMode = .live
+        controller.cameraMode = .thirdPerson
+
+        var world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        world.tickHz = 25
+        let playerId = world.selfId
+        guard var player = world.selfPlayer else {
+            XCTFail("Missing selfPlayer")
+            return
+        }
+        player.x = 10
+        player.z = 250
+        player.facing = 0
+        player.animState = .walk
+        world.replace(player)
+
+        let tickInterval = 1.0 / 25.0
+        let renderDt = 1.0 / 60.0
+        let walkSpeed = RaidMath.walkSpeed
+        controller.apply(world: world, now: 0)
+
+        let initialPlayer = try XCTUnwrap(controller.displayedPosition(forEntityId: playerId))
+        let initialOffsetX = controller.cameraNode.position.x - initialPlayer.x
+        let initialOffsetY = controller.cameraNode.position.y - initialPlayer.y
+        let initialOffsetZ = controller.cameraNode.position.z - initialPlayer.z
+
+        var nextServerTick = tickInterval
+        var prevX = initialPlayer.x
+        for frame in 1...40 {
+            let now = Double(frame) * renderDt
+            if now + 1e-9 >= nextServerTick {
+                player.x += walkSpeed * tickInterval
+                world.tick += 1
+                world.replace(player)
+                controller.apply(world: world, now: now)
+                nextServerTick += tickInterval
+            } else {
+                controller.renderLiveFrame(now: now)
+            }
+            let pos = try XCTUnwrap(controller.displayedPosition(forEntityId: playerId))
+            XCTAssertGreaterThanOrEqual(pos.x, prevX - 1e-4, "Player moved backward at frame \(frame)")
+            prevX = pos.x
+
+            // Camera must stay locked to the smoothed player position with zero tick-to-tick snap.
+            XCTAssertEqual(controller.cameraNode.position.x - pos.x, initialOffsetX, accuracy: 1e-3, "Camera X drifted relative to player at frame \(frame)")
+            XCTAssertEqual(controller.cameraNode.position.y - pos.y, initialOffsetY, accuracy: 1e-3, "Camera Y drifted relative to player at frame \(frame)")
+            XCTAssertEqual(controller.cameraNode.position.z - pos.z, initialOffsetZ, accuracy: 1e-3, "Camera Z drifted relative to player at frame \(frame)")
+        }
+    }
 }

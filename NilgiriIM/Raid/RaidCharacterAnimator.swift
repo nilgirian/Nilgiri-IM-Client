@@ -340,7 +340,8 @@ final class RaidEntityMotionSmoother {
             entry.targetX = x
             entry.targetZ = z
             entry.segmentStart = now
-            entry.duration = clampedInterval
+            // Slight buffer (> 1 tick) absorbs network arrival jitter without stalling between 25 Hz ticks.
+            entry.duration = clampedInterval * 1.25
             entry.speed = dist / sampleDt
             entry.moveAngle = RaidMath.wrapAngle(RaidMath.facing(dx: dx, dz: dz) - facing)
             entry.lastMoveAt = now

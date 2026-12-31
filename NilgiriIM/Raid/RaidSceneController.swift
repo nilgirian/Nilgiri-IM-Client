@@ -8,6 +8,10 @@ final class RaidSceneController: NSObject {
     let cameraNode = SCNNode()
     var onTapEntity: ((String) -> Void)?
 
+    func displayedPosition(forEntityId id: String) -> SCNVector3? {
+        entityNodes[id]?.position
+    }
+
     private let worldRoot = SCNNode()
     private var entityNodes: [String: SCNNode] = [:]
     private var bodyKeys: [String: String] = [:]
@@ -73,10 +77,9 @@ final class RaidSceneController: NSObject {
         configureEntranceMarker()
     }
 
-    func apply(world: RaidWorld) {
+    func apply(world: RaidWorld, now: TimeInterval = Date().timeIntervalSince1970) {
         latestWorld = world
         selfId = world.selfId
-        let now = Date().timeIntervalSince1970
         let tickInterval = 1.0 / max(world.tickHz, 1.0)
         let interpolate = playMode == .live
         if world.map.length != mapLength || world.map.width != mapWidth || worldRoot.childNode(withName: "floor", recursively: false) == nil {
@@ -1333,14 +1336,14 @@ final class RaidSceneController: NSObject {
                 from: SIMD3<Float>(px, eye, pz),
                 to: SIMD3<Float>(Float(look.x), Float(look.y), Float(look.z))
             )
-            updateWallOcclusion(cameraX: Double(px), cameraZ: Double(pz), playerX: player.x, playerZ: player.z, firstPerson: true)
+            updateWallOcclusion(cameraX: Double(px), cameraZ: Double(pz), playerX: motion.x, playerZ: motion.z, firstPerson: true)
             return
         }
 
         cameraNode.camera?.fieldOfView = CGFloat(RaidMath.defaultThirdPersonHorizontalFOV)
         let pose = RaidMath.thirdPersonCameraPose(
-            playerX: player.x,
-            playerZ: player.z,
+            playerX: motion.x,
+            playerZ: motion.z,
             playerFacing: player.facing,
             orbitYaw: Double(orbitYaw),
             elevation: Double(orbitPitch),
@@ -1356,8 +1359,8 @@ final class RaidSceneController: NSObject {
         updateWallOcclusion(
             cameraX: pose.x,
             cameraZ: pose.z,
-            playerX: player.x,
-            playerZ: player.z,
+            playerX: motion.x,
+            playerZ: motion.z,
             firstPerson: false,
             cameraY: pose.y
         )
