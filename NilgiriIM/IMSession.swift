@@ -2725,9 +2725,21 @@ final class IMSession: ObservableObject {
         RaidHandoffPayload.isControlLine(line.text, kind: line.kind)
     }
 
-    /// Live play opens 3D raid mode. Login and resume backlog only hide the JSON.
+    /// Non-live replays (login / since after resume from park) still open 3D raid mode
+    /// when the handoff is fresh, so a token emitted on unpark is not missed before SSE opens.
+    nonisolated static let raidHandoffLaunchWindowMs: Int64 = 60_000
+
+    nonisolated static func shouldAcceptRaidHandoff(live: Bool, lineAtMs: Int64, nowMs: Int64) -> Bool {
+        if live { return true }
+        guard lineAtMs > 0 else { return false }
+        let age = nowMs - lineAtMs
+        return age <= raidHandoffLaunchWindowMs
+    }
+
     private func noteRaidHandoff(_ line: LineDTO, live: Bool) {
-        guard live, token != nil else { return }
+        guard token != nil else { return }
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        guard Self.shouldAcceptRaidHandoff(live: live, lineAtMs: line.at, nowMs: nowMs) else { return }
         guard let payload = RaidHandoffPayload.parse(line: line.text) else { return }
         pendingRaidHandoff = payload
     }

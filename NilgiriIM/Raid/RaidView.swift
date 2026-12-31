@@ -42,6 +42,12 @@ final class RaidLaunchStore: ObservableObject {
         presentationID = "sandbox"
         RaidOrientation.restorePlay()
     }
+
+    /// Ignore a stale dismiss from an older raid session after a resume handoff already replaced it.
+    func close(ifPresentationID id: String) {
+        guard presentationID == id else { return }
+        close()
+    }
 }
 
 struct RaidLaunchButton: View {
@@ -187,8 +193,9 @@ struct RaidView: View {
         .onAppear {
             RaidOrientation.lockLandscape()
             reloadPlayPreferences()
+            let currentID = raidLaunch.presentationID
             raid.onDismiss = {
-                raidLaunch.close()
+                raidLaunch.close(ifPresentationID: currentID)
             }
         }
         .onDisappear {
