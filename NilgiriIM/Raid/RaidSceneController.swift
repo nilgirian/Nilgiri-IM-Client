@@ -58,7 +58,7 @@ final class RaidSceneController: NSObject {
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
     var orbitYaw: Float = 0
-    /// 3rd-person elevation in radians. Default `π / 4` sits 100 ft above the floor.
+    /// 3rd-person elevation in radians. Default `π / 4` sits 50 ft above the floor.
     var orbitPitch: Float = Float(RaidMath.defaultOrbitPitch)
     var zoom: Float = Float(RaidMath.defaultZoom)
 
@@ -78,7 +78,7 @@ final class RaidSceneController: NSObject {
         if world.map.length != mapLength || world.map.width != mapWidth || worldRoot.childNode(withName: "floor", recursively: false) == nil {
             mapLength = world.map.length
             mapWidth = world.map.width
-            rebuildMap(length: mapLength, width: mapWidth, heightCap: world.map.heightCap)
+            rebuildMap(length: mapLength, width: mapWidth)
         }
         updateEntranceMarker(world: world)
 
@@ -337,7 +337,7 @@ final class RaidSceneController: NSObject {
         return UIImage(cgImage: image)
     }
 
-    private func rebuildMap(length: Double, width: Double, heightCap: Double) {
+    private func rebuildMap(length: Double, width: Double) {
         hasAppliedInitialWorld = false
         playDeathFromStartIds.removeAll()
         worldRoot.childNode(withName: "floor", recursively: false)?.removeFromParentNode()
@@ -374,7 +374,7 @@ final class RaidSceneController: NSObject {
 
         let walls = SCNNode()
         walls.name = "walls"
-        let wallHeight = CGFloat(heightCap)
+        let wallHeight = CGFloat(RaidMath.perimeterWallHeight)
         let thickness: CGFloat = 1
         let south = wall(
             name: "wall-south",
@@ -1305,7 +1305,8 @@ final class RaidSceneController: NSObject {
             cameraZ: pose.z,
             playerX: player.x,
             playerZ: player.z,
-            firstPerson: false
+            firstPerson: false,
+            cameraY: pose.y
         )
     }
 
@@ -1314,7 +1315,8 @@ final class RaidSceneController: NSObject {
         cameraZ: Double,
         playerX: Double,
         playerZ: Double,
-        firstPerson: Bool
+        firstPerson: Bool,
+        cameraY: Double? = nil
     ) {
         let walls: [(RaidPerimeterWall, SCNNode?)] = [
             (.west, westWall),
@@ -1335,7 +1337,8 @@ final class RaidSceneController: NSObject {
                 playerX: playerX,
                 playerZ: playerZ,
                 mapLength: mapLength,
-                mapWidth: mapWidth
+                mapWidth: mapWidth,
+                cameraY: cameraY
             )
             node.opacity = occludes ? CGFloat(RaidMath.occludingWallOpacity) : 1
         }
