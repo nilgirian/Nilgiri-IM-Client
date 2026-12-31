@@ -36,7 +36,7 @@ enum RaidGait {
     static let genericStrafe = 3.9
 
     static let minRate = 0.6
-    static let maxRate = 2.0
+    static let maxRate = 3.0
     /// Time constant (s) of the exponential smoothing applied to the playback rate.
     static let rateSmoothing = 0.15
 

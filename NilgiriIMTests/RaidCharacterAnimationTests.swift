@@ -586,10 +586,11 @@ final class RaidCharacterAnimationTests: XCTestCase {
         XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 4.8, naturalSpeed: 4.8), 1.0, accuracy: 1e-9)
         XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 6.0, naturalSpeed: 4.8), 1.25, accuracy: 1e-9)
         XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 7.2, naturalSpeed: 4.8), 1.5, accuracy: 1e-9)
-        // Clamped to 0.6...2.0.
+        // Clamped to 0.6...3.0.
         XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 1.0, naturalSpeed: 4.8), 0.6, accuracy: 1e-9)
-        XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 12.0, naturalSpeed: 4.8), 2.0, accuracy: 1e-9)
-        XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 24.0, naturalSpeed: 4.8), 2.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 12.0, naturalSpeed: 4.8), 2.5, accuracy: 1e-9)
+        XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 14.4, naturalSpeed: 4.8), 3.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 24.0, naturalSpeed: 4.8), 3.0, accuracy: 1e-9)
         XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 0, naturalSpeed: 4.8), 1.0, accuracy: 1e-9)
 
         // Per model, and boss size doubles the stride.
@@ -597,8 +598,12 @@ final class RaidCharacterAnimationTests: XCTestCase {
         XCTAssertEqual(RaidGait.naturalWalkSpeed(for: .arissa), 5.0, accuracy: 1e-9)
         XCTAssertEqual(RaidGait.naturalWalkSpeed(for: .genericNPC), 4.2, accuracy: 1e-9)
         XCTAssertEqual(RaidGait.naturalWalkSpeed(for: .genericNPC, sizeMultiplier: 2), 8.4, accuracy: 1e-9)
-        // The old reference (24 ft/s) made a 12 ft/s walk play at the 0.5 floor; now it reaches the 2.0 cap.
-        XCTAssertGreaterThan(RaidGait.playbackRate(groundSpeed: 12, naturalSpeed: RaidGait.naturalWalkSpeed(for: .paladin)), 1.9)
+        // Full server walk speed (12 ft/s) matches the feet for every model without hitting the cap.
+        for model: RaidCharacterModel in [.paladin, .arissa, .genericNPC] {
+            let natural = RaidGait.naturalWalkSpeed(for: model)
+            let rate = RaidGait.playbackRate(groundSpeed: 12, naturalSpeed: natural)
+            XCTAssertEqual(rate * natural, 12, accuracy: 1e-9, model.rawValue)
+        }
     }
 
     func testWalkClipRateFollowsGroundSpeedAndSmoothsChanges() {
@@ -634,8 +639,12 @@ final class RaidCharacterAnimationTests: XCTestCase {
         }
         XCTAssertEqual(animator.playbackRate, 0.625, accuracy: 0.01)
 
-        // Full server walk speed (12 ft/s) is capped at 2.0.
+        // Full server walk speed (12 ft/s) matches the feet.
         for _ in 0..<90 { animator.update(walk(12.0), library: library) }
-        XCTAssertEqual(animator.playbackRate, 2.0, accuracy: 0.01)
+        XCTAssertEqual(animator.playbackRate, 2.5, accuracy: 0.01)
+
+        // Faster movement is capped at 3.0.
+        for _ in 0..<90 { animator.update(walk(24.0), library: library) }
+        XCTAssertEqual(animator.playbackRate, 3.0, accuracy: 0.01)
     }
 }
