@@ -36,6 +36,7 @@ struct RaidCameraState: Equatable {
 @MainActor
 final class RaidSession: ObservableObject {
     @Published var world: RaidWorld
+    private static let maxLogLines = 50
     @Published var logLines: [String] = []
     @Published var mode: RaidPlayMode = .sandbox
     @Published var cameraMode: RaidCameraMode = .thirdPerson
@@ -106,7 +107,7 @@ final class RaidSession: ObservableObject {
         }
         sandbox = engine
         world = engine.world
-        logLines = Array(engine.log.suffix(3))
+        logLines = Array(engine.log.suffix(Self.maxLogLines))
         resetCameraLock()
         padX = 0
         padY = 0
@@ -592,7 +593,7 @@ final class RaidSession: ObservableObject {
     private func handleEvent(_ event: RaidEventMessage) {
         let now = Date().timeIntervalSince1970
         switch event.kind {
-        case "combat_result", "spell_result":
+        case "combat_result", "spell_result", "combat_hit":
             flashAttackerIfHittingSelf(event, now: now)
             if let message = event.message {
                 appendLog(message)
@@ -608,23 +609,16 @@ final class RaidSession: ObservableObject {
                     remaining: 1.2
                 )
             }
-            appendLog("\(event.spell ?? "spell") detonates.")
+            break
         case "action_rejected":
             appendLog(event.message ?? event.code ?? "Action rejected.")
-        case "death":
-            appendLog("Someone dies.")
         case "petrify":
             appendLog("A player turns to stone.")
         case "reconnect":
             appendLog("A player reconnects.")
-        case "boss_down":
-            appendLog("The boss is down.")
-        case "loot":
-            appendLog("Loot taken.")
-        case "pickup":
-            appendLog("Item picked up.")
-        case "use":
-            appendLog("Used.")
+        case "death", "boss_down", "loot", "pickup", "use":
+            // Neo-Nilgiri relays the real death, loot, pickup, and use messages verbatim.
+            break
         default:
             if let message = event.message {
                 appendLog(message)
@@ -714,13 +708,19 @@ final class RaidSession: ObservableObject {
         var next = sandbox.world
         next.targetedId = sandbox.world.targetedId
         world = next
-        logLines = Array(sandbox.log.suffix(3))
+        logLines = Array(sandbox.log.suffix(Self.maxLogLines))
     }
 
     private func appendLog(_ line: String) {
-        logLines.append(line)
-        if logLines.count > 3 {
-            logLines.removeFirst(logLines.count - 3)
+        let parts = line.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+            .filter { $0.trimmingCharacters(in: .whitespaces).isEmpty == false }
+        guard parts.isEmpty == false else { return }
+        logLines.append(contentsOf: parts)
+        if logLines.count > Self.maxLogLines {
+            logLines.removeFirst(logLines.count - Self.maxLogLines)
         }
     }
 }

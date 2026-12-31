@@ -287,29 +287,29 @@ struct RaidView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(paddedLog.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(raid.logLines.enumerated()), id: \.offset) { idx, line in
+                            Ansi.text(line, fontSize: 11, columns: 80)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .id(idx)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                }
+                .frame(maxWidth: min(width * 0.62, 520), minHeight: 54, maxHeight: 82, alignment: .leading)
+                .background(Color.black.opacity(0.55))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .onChange(of: raid.logLines.count) { _, count in
+                    if count > 0 {
+                        proxy.scrollTo(count - 1, anchor: .bottom)
+                    }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(maxWidth: min(width * 0.62, 520), alignment: .leading)
-            .background(Color.black.opacity(0.45))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var paddedLog: [String] {
-        var lines = raid.logLines
-        while lines.count < 3 {
-            lines.insert(" ", at: 0)
-        }
-        return Array(lines.suffix(3))
     }
 
     private func hpLine(_ player: RaidEntity) -> String {
