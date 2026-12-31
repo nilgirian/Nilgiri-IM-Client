@@ -16,6 +16,63 @@ struct RaidAnimationObservation {
     /// When true on a newly spawned fallen entity (e.g. a corpse that just replaced a dying mob or player),
     /// play a random Death clip from t = 0 instead of snapping to the end pose.
     var playDeathFromStart: Bool = false
+    /// Ground speed (ft/s) at which this character's Walk clip, played at rate 1, keeps its planted foot still.
+    var naturalWalkSpeed: Double = RaidGait.paladinWalk
+    /// Same for the strafe clips (average of left and right).
+    var naturalStrafeSpeed: Double = RaidGait.paladinStrafe
+}
+
+/// Natural ground speeds (ft/s) of the in-place Mixamo locomotion clips at playback rate 1x.
+///
+/// Measured from the planted foot's backward slide during stance after retargeting the shared
+/// Paladin clips onto each model, scaled to game feet (6 ft player / 1.73 m Paladin).
+/// Walk clip: 1.10 s cycle. Paladin about 4.8, Arissa about 5.0, Generic NPC about 4.2 ft/s.
+enum RaidGait {
+    static let paladinWalk = 4.8
+    static let arissaWalk = 5.0
+    static let genericWalk = 4.2
+    static let paladinStrafe = 4.0
+    static let arissaStrafe = 4.3
+    static let genericStrafe = 3.9
+
+    static let minRate = 0.6
+    static let maxRate = 2.0
+    /// Time constant (s) of the exponential smoothing applied to the playback rate.
+    static let rateSmoothing = 0.15
+
+    /// sizeMultiplier is the model scale relative to normal (bosses are 2x), which scales stride length.
+    static func naturalWalkSpeed(for model: RaidCharacterModel, sizeMultiplier: Float = 1) -> Double {
+        let base: Double
+        switch model {
+        case .paladin: base = paladinWalk
+        case .arissa: base = arissaWalk
+        case .genericNPC: base = genericWalk
+        }
+        return base * Double(max(sizeMultiplier, 0.1))
+    }
+
+    static func naturalStrafeSpeed(for model: RaidCharacterModel, sizeMultiplier: Float = 1) -> Double {
+        let base: Double
+        switch model {
+        case .paladin: base = paladinStrafe
+        case .arissa: base = arissaStrafe
+        case .genericNPC: base = genericStrafe
+        }
+        return base * Double(max(sizeMultiplier, 0.1))
+    }
+
+    /// Playback rate that matches foot cadence to ground speed, clamped to a sane range.
+    static func playbackRate(groundSpeed: Double, naturalSpeed: Double) -> Double {
+        guard groundSpeed.isFinite, naturalSpeed.isFinite, naturalSpeed > 0, groundSpeed > 0 else { return 1 }
+        return min(max(groundSpeed / naturalSpeed, minRate), maxRate)
+    }
+
+    /// Exponential approach of current toward target over dt seconds.
+    static func smoothRate(current: Double, target: Double, dt: Double) -> Double {
+        guard dt > 0 else { return current }
+        let alpha = 1 - exp(-dt / rateSmoothing)
+        return current + (target - current) * alpha
+    }
 }
 
 enum RaidLocomotion: Equatable {
@@ -31,10 +88,12 @@ final class RaidCharacterAnimator {
     static let crossfade: Double = 0.18
     /// Movement within this angle of straight ahead / behind plays Walk.
     static let strafeThreshold = Double.pi / 4
-    /// Reference walk speed (ft/s) that plays the Walk clip at its authored rate.
+    /// Fallback locomotion speed (ft/s) reported while the server says walk but no movement sample is recent.
     static let referenceWalkSpeed = RaidMath.walkSpeed
 
     private(set) var current: RaidClip = .idle
+    /// Current locomotion playback rate (1 = authored clip speed).
+    var playbackRate: Double { currentRate }
     private(set) var currentTime: Double = 0
     private(set) var oneShotActive = false
     private(set) var dead = false
@@ -164,7 +223,10 @@ final class RaidCharacterAnimator {
                     switchTo(wanted)
                 }
                 if locomotion == .walk || locomotion == .strafeLeft || locomotion == .strafeRight {
-                    currentRate = min(max(observation.speed / Self.referenceWalkSpeed, 0.5), 2.0)
+                    // Drive cadence from ground speed: rate = smoothed speed / clip natural speed.
+                    let natural = locomotion == .walk ? observation.naturalWalkSpeed : observation.naturalStrafeSpeed
+                    let target = RaidGait.playbackRate(groundSpeed: observation.speed, naturalSpeed: natural)
+                    currentRate = RaidGait.smoothRate(current: currentRate, target: target, dt: dt)
                 } else {
                     currentRate = 1
                 }
@@ -186,7 +248,10 @@ final class RaidCharacterAnimator {
         fadeElapsed = 0
         current = clip
         currentTime = 0
-        currentRate = 1
+        // Keep the locomotion rate across walk/strafe changes; idle resets it.
+        if clip.loops == false || clip == .idle {
+            currentRate = 1
+        }
     }
 
     private func advance(dt: Double, library: RaidCharacterLibrary) {
