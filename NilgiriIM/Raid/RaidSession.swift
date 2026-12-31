@@ -250,7 +250,7 @@ final class RaidSession: ObservableObject {
         }
     }
 
-    /// Active-mode zoom. 3rd-person `1.0` is a ~66.47 ft radius (50 ft high at 45°).
+    /// Active-mode zoom. 3rd-person `1.0` is a ~31.11 ft radius (25 ft high at 45°).
     /// 1st-person `1.0` is a 75° horizontal FOV.
     var zoom: Double {
         get { activeCamera.zoom }
@@ -258,7 +258,7 @@ final class RaidSession: ObservableObject {
     }
 
     /// Snap only the active camera back to its own default and leave orbit mode.
-    /// 3rd-person restores 45° / 50 ft behind the player. 1st-person looks straight ahead.
+    /// 3rd-person restores 45° / 25 ft behind the player. 1st-person looks straight ahead.
     func resetCamera() {
         if cameraMode == .firstPerson {
             firstPersonCamera = .firstPersonDefault

@@ -342,4 +342,14 @@ final class RaidCharacterAnimationTests: XCTestCase {
         XCTAssertEqual(animator.current, .death02)
         XCTAssertEqual(animator.currentTime, duration, accuracy: 1e-6)
     }
+
+    func testCharacterBoundingBoxesCoverStandingHeight() throws {
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
+        for model in RaidCharacterModel.allCases {
+            let instance = try XCTUnwrap(library.makeInstance(model))
+            let (minB, maxB) = instance.root.boundingBox
+            let boxHeight = maxB.y - minB.y
+            XCTAssertGreaterThan(boxHeight, 1.5, "\(model.rawValue) bounding box height \(boxHeight) is too small")
+        }
+    }
 }

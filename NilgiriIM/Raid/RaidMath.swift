@@ -69,9 +69,9 @@ enum RaidMath {
     static let firstPersonPitchMax = 0.65
     /// 3rd-person look target and hemisphere centre, feet above the floor.
     static let thirdPersonTargetY = 3.0
-    /// Default hemisphere radius at `zoom = 1`. `R = 47 / sin(π/4) ≈ 66.4680 ft`.
-    /// `3.0 + R * sin(π/4) = 50.0 ft` above the floor; horizontal distance is `47.0 ft`.
-    static let defaultThirdPersonRadius = (50.0 - thirdPersonTargetY) / sin(Double.pi / 4)
+    /// Default hemisphere radius at `zoom = 1`. `R = 22 / sin(π/4) ≈ 31.1127 ft`.
+    /// `3.0 + R * sin(π/4) = 25.0 ft` above the floor; horizontal distance is `22.0 ft`.
+    static let defaultThirdPersonRadius = (25.0 - thirdPersonTargetY) / sin(Double.pi / 4)
     static let thirdPersonHemisphereRadius = defaultThirdPersonRadius
     static let thirdPersonRadiusMin = 20.0
     static let thirdPersonRadiusMax = 248.0
@@ -661,7 +661,7 @@ enum RaidMath {
         clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
     }
 
-    /// Hemisphere radius. Default `zoom = 1` yields `R ≈ 66.4680 ft`.
+    /// Hemisphere radius. Default `zoom = 1` yields `R ≈ 31.1127 ft`.
     static func thirdPersonRadius(zoom: Double) -> Double {
         thirdPersonHemisphereRadius / clampZoom(zoom)
     }
