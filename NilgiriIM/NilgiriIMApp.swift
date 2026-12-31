@@ -244,11 +244,21 @@ struct RootView: View {
         .onChange(of: raidLaunch.presented) { _, _ in
             syncOrientationLock()
         }
+        .onChange(of: raidLaunch.presentationID) { _, _ in
+            syncOrientationLock()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 session.noteCreationBackgrounded()
             } else if phase == .active {
                 session.noteCreationForegrounded()
+                RaidOrientation.sceneBecameActive(
+                    raidPresented: raidLaunch.presented,
+                    presentationID: raidLaunch.presentationID
+                )
+                if raidLaunch.presented == false {
+                    syncOrientationLock()
+                }
             }
         }
         .onChange(of: session.token) { _, _ in
@@ -303,7 +313,7 @@ struct RootView: View {
     /// The 3D raid sandbox locks landscape while it is on screen.
     private func syncOrientationLock() {
         if raidLaunch.presented {
-            RaidOrientation.lockLandscape()
+            RaidOrientation.raidPresented(id: raidLaunch.presentationID)
             return
         }
         let phone = UIDevice.current.userInterfaceIdiom == .phone

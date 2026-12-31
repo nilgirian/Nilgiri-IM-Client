@@ -872,36 +872,112 @@ private final class LoopProxy: NSObject {
     }
 }
 
+/// Orientation the raid locks to while it is open. Landscape since Phase 1.
+/// To lock portrait instead, set both values to .portrait.
+enum RaidOrientationChoice {
+    static let raidMask: UIInterfaceOrientationMask = .landscape
+    static let raidGeometry: UIInterfaceOrientationMask = .landscape
+    /// Geometry requested when leaving the raid, so chat comes back in portrait.
+    static let exitGeometry: UIInterfaceOrientationMask = .portrait
+}
+
+enum RaidOrientationMode: Equatable {
+    case play
+    case raid
+}
+
+/// Lock and unlock decisions for the raid cover. UIKit calls stay in RaidOrientation.
+struct RaidOrientationState: Equatable {
+    private(set) var mode: RaidOrientationMode = .play
+    private(set) var presentationID: String?
+
+    /// A raid cover is showing, or a newer handoff replaced the one on screen.
+    @discardableResult
+    mutating func raidPresented(id: String) -> RaidOrientationMode {
+        mode = .raid
+        presentationID = id
+        return .raid
+    }
+
+    /// The cover closed, or an older raid view disappeared.
+    /// Returns false when id belongs to an older presentation that a newer raid already replaced,
+    /// so that stale dismiss must not restore the play orientation.
+    @discardableResult
+    mutating func raidDismissed(id: String?) -> Bool {
+        if mode == .raid, let id, let current = presentationID, id != current {
+            return false
+        }
+        mode = .play
+        presentationID = nil
+        return true
+    }
+
+    /// Returning to the foreground reapplies the lock if the raid is still presented.
+    func foregroundMode(raidPresented: Bool) -> RaidOrientationMode {
+        raidPresented ? .raid : mode
+    }
+}
+
 enum RaidOrientation {
+    private(set) static var state = RaidOrientationState()
+
     static func lockLandscape() {
-        AppDelegate.orientationLock = .landscape
-        apply(.landscapeRight)
+        applyRaidLock()
+    }
+
+    static func raidPresented(id: String) {
+        state.raidPresented(id: id)
+        applyRaidLock()
     }
 
     static func unlock() {
         AppDelegate.orientationLock = .all
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        for scene in scenes {
-            let root = scene.keyWindow?.rootViewController ?? scene.windows.first?.rootViewController
-            root?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        notifySupportedOrientationsChanged()
+    }
+
+    /// Leave raid mode and put the phone back in portrait for chat.
+    /// Pass the presentation that is closing so a stale dismiss cannot unlock a newer raid.
+    static func restorePlay(ifPresentationID id: String? = nil) {
+        guard state.raidDismissed(id: id) else {
+            applyRaidLock()
+            return
+        }
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        AppDelegate.orientationLock = phone ? .portrait : .all
+        apply(RaidOrientationChoice.exitGeometry)
+        // Chat itself is free to rotate; the geometry request above is what returns it to portrait.
+        AppDelegate.orientationLock = .all
+        notifySupportedOrientationsChanged()
+    }
+
+    static func sceneBecameActive(raidPresented: Bool, presentationID: String) {
+        if raidPresented {
+            state.raidPresented(id: presentationID)
+            applyRaidLock()
+        } else if state.mode == .raid {
+            restorePlay()
         }
     }
 
-    /// Leave landscape raid mode and put the phone back in portrait for chat.
-    static func restorePlay() {
-        unlock()
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
-        AppDelegate.orientationLock = .all
-        apply(.portrait)
-        unlock()
+    private static func applyRaidLock() {
+        AppDelegate.orientationLock = RaidOrientationChoice.raidMask
+        apply(RaidOrientationChoice.raidGeometry)
     }
 
     private static func apply(_ mask: UIInterfaceOrientationMask) {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        for scene in scenes {
+        for scene in scenes where scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        }
+        notifySupportedOrientationsChanged()
+    }
+
+    private static func notifySupportedOrientationsChanged() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        for scene in scenes {
             let root = scene.keyWindow?.rootViewController ?? scene.windows.first?.rootViewController
             root?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            root?.presentedViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
         }
     }
 }
