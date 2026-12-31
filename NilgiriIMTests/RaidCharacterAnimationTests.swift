@@ -352,4 +352,94 @@ final class RaidCharacterAnimationTests: XCTestCase {
             XCTAssertGreaterThan(boxHeight, 1.5, "\(model.rawValue) bounding box height \(boxHeight) is too small")
         }
     }
+
+    func testLiveMotionSmootherInterpolatesBetween25HzTicksWithoutIdleJitter() {
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
+        let smoother = RaidEntityMotionSmoother()
+        let animator = RaidCharacterAnimator { _ in 0 }
+        let tickInterval = 1.0 / 25.0 // 40 ms server ticks
+        let renderDt = 1.0 / 60.0     // 16.67 ms display frames
+        let walkSpeed = RaidMath.walkSpeed // 20 ft/s
+
+        // Initial tick at t = 0
+        smoother.ingest(id: "p1", x: 10, z: 250, facing: 0, now: 0, tickInterval: tickInterval, interpolate: true)
+        var serverX = 10.0
+        var nextServerTick = tickInterval
+        var previousRenderX = 10.0
+        var walkedFrames = 0
+
+        // Simulate 0.6s of walking straight along +X at 20 ft/s: 25 Hz server ticks, 60 Hz renders.
+        for frame in 1...36 {
+            let now = Double(frame) * renderDt
+            if now + 1e-9 >= nextServerTick {
+                serverX += walkSpeed * tickInterval
+                nextServerTick += tickInterval
+            }
+            smoother.ingest(id: "p1", x: serverX, z: 250, facing: 0, now: now, tickInterval: tickInterval, interpolate: true)
+            let motion = smoother.sample(
+                id: "p1",
+                fallbackX: serverX,
+                fallbackZ: 250,
+                animState: .walk,
+                isFallen: false,
+                now: now,
+                tickInterval: tickInterval,
+                interpolate: true
+            )
+            // Position advances monotonically without jumping backward.
+            XCTAssertGreaterThanOrEqual(motion.x, previousRenderX - 1e-6)
+            previousRenderX = motion.x
+
+            animator.update(
+                RaidAnimationObservation(
+                    dt: renderDt,
+                    speed: motion.speed,
+                    moveAngle: motion.moveAngle,
+                    isMoving: motion.isMoving,
+                    animState: .walk,
+                    isDead: false,
+                    hp: 100
+                ),
+                library: library
+            )
+            if frame >= 4 {
+                XCTAssertTrue(motion.isMoving, "frame \(frame) should stay moving between 25 Hz ticks")
+                XCTAssertEqual(animator.current, .walk, "frame \(frame) must not flip back to idle")
+                // Speed stays near authored walkSpeed (no 2.4x hyper-speed spike).
+                XCTAssertEqual(motion.speed, walkSpeed, accuracy: walkSpeed * 0.35)
+                walkedFrames += 1
+            }
+        }
+        XCTAssertGreaterThan(walkedFrames, 30)
+        // Walk clip time actually progresses smoothly through the cycle instead of resetting to 0.
+        XCTAssertGreaterThan(animator.currentTime, 0.25)
+
+        // Stop moving: after hold window (~120 ms), transitions cleanly to idle.
+        let stopAt = 36 * renderDt + 0.20
+        smoother.ingest(id: "p1", x: serverX, z: 250, facing: 0, now: stopAt, tickInterval: tickInterval, interpolate: true)
+        let stopped = smoother.sample(
+            id: "p1",
+            fallbackX: serverX,
+            fallbackZ: 250,
+            animState: .idle,
+            isFallen: false,
+            now: stopAt,
+            tickInterval: tickInterval,
+            interpolate: true
+        )
+        XCTAssertFalse(stopped.isMoving)
+        XCTAssertEqual(stopped.x, serverX, accuracy: 1e-6)
+    }
+
+    func testLiveMotionSmootherSnapsOnLargeTeleport() {
+        let smoother = RaidEntityMotionSmoother()
+        smoother.ingest(id: "p1", x: 10, z: 250, facing: 0, now: 0, tickInterval: 0.04, interpolate: true)
+        smoother.ingest(id: "p1", x: 500, z: 250, facing: 0, now: 0.04, tickInterval: 0.04, interpolate: true)
+        let motion = smoother.sample(
+            id: "p1", fallbackX: 500, fallbackZ: 250, animState: .idle, isFallen: false,
+            now: 0.05, tickInterval: 0.04, interpolate: true
+        )
+        XCTAssertEqual(motion.x, 500, accuracy: 1e-6)
+        XCTAssertFalse(motion.isMoving)
+    }
 }
