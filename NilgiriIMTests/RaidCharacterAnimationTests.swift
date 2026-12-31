@@ -97,17 +97,49 @@ final class RaidCharacterAnimationTests: XCTestCase {
     func testMaterialsAreNonMetalAndLit() throws {
         let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
         for model in RaidCharacterModel.allCases {
-            guard let instance = library.makeInstance(model) else { continue }
-            var count = 0
+            let instance = try XCTUnwrap(library.makeInstance(model), "missing model \(model.rawValue)")
+            let summary = RaidCharacterModels.inspectMaterialTextures(in: instance.root)
+            XCTAssertGreaterThan(summary.totalMaterials, 0, model.rawValue)
+            XCTAssertEqual(summary.diffuseBound, summary.totalMaterials, "diffuse missing on \(model.rawValue)")
+            XCTAssertEqual(summary.normalBound, summary.totalMaterials, "normal missing on \(model.rawValue)")
             instance.root.enumerateHierarchy { node, _ in
                 for material in node.geometry?.materials ?? [] {
-                    count += 1
                     XCTAssertEqual((material.metalness.contents as? NSNumber)?.doubleValue ?? -1, 0, model.rawValue)
+                    XCTAssertNotNil(material.diffuse.contents, model.rawValue)
+                    XCTAssertEqual(material.diffuse.intensity, RaidCharacterModels.diffuseBoost, accuracy: 1e-4, model.rawValue)
                     XCTAssertNotNil(material.emission.contents, model.rawValue)
-                    XCTAssertGreaterThan(material.emission.intensity, 0, model.rawValue)
+                    XCTAssertEqual(material.emission.intensity, RaidCharacterModels.emissionBoost, accuracy: 1e-4, model.rawValue)
+                    XCTAssertNil(material.shaderModifiers, model.rawValue)
                 }
             }
-            XCTAssertGreaterThan(count, 0, model.rawValue)
+        }
+    }
+
+    func testSandboxHeightReferenceDisabledByDefault() throws {
+        XCTAssertFalse(RaidSceneController.SHOW_SANDBOX_HEIGHT_REFERENCE)
+        let controller = RaidSceneController()
+        controller.playMode = .sandbox
+        let player = RaidEntity(
+            id: "p1", kind: .player, label: "Hero", keyword: nil,
+            x: 10, y: 0, z: 20, facing: 0, radius: 2, height: 6,
+            modelId: "player_human", animState: .idle, flags: []
+        )
+        let mob = RaidEntity(
+            id: "m1", kind: .mob, label: "Guard", keyword: "guard",
+            x: 20, y: 0, z: 20, facing: 0, radius: 2.5, height: 5,
+            modelId: "npc_guard", animState: .idle, flags: []
+        )
+        let world = RaidWorld(
+            raidId: "r1", roomId: 1202, selfId: "p1", initiatorId: "p1",
+            map: RaidMapInfo(length: 100, width: 100, heightCap: 50, mapId: nil),
+            startX: 10, startZ: 20, roomNorthHeading: 0, tickHz: 20, tick: 1,
+            entities: [player, mob], targetedId: nil, aoeVisual: nil
+        )
+        controller.apply(world: world)
+        for id in ["p1", "m1"] {
+            let node = try XCTUnwrap(controller.scene.rootNode.childNode(withName: "entity:\(id)", recursively: true))
+            let ref = node.childNode(withName: "heightRef", recursively: false)
+            XCTAssertTrue(ref == nil || ref?.isHidden == true)
         }
     }
 
