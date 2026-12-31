@@ -1099,7 +1099,8 @@ final class RaidSceneController: NSObject {
         return node
     }
 
-    /// NPC/mob, mob corpse, and item plates use the short description wrapped at 12 characters.
+    /// NPC/mob, mob corpse, and item plates use the short description wrapped at word boundaries
+    /// (at most `RaidMath.nameplateMaxLineLength` characters per line).
     /// Players stay single-line.
     private func nameplateText(for entity: RaidEntity) -> String {
         if entity.kind == .mob
