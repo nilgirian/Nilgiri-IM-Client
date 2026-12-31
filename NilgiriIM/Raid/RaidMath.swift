@@ -85,9 +85,11 @@ enum RaidMath {
     static let maxCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMin
     static let wallOcclusionMargin = 0.5
     static let occludingWallOpacity = 0.25
-    static let defaultFirstPersonHorizontalFOV = 75.0
+    /// Default 1st-person horizontal FOV: 2× the former 75° view width (`2·atan(2·tan(37.5°)) ≈ 113.82°`).
+    static let defaultFirstPersonHorizontalFOV = 2.0 * atan(2.0 * tan(37.5 * Double.pi / 180.0)) * 180.0 / Double.pi
     static let firstPersonHorizontalFOVMin = 45.0
-    static let firstPersonHorizontalFOVMax = 90.0
+    /// Widest 1st-person horizontal FOV: 2× the former 90° view width (`2·atan(2·tan(45°)) ≈ 126.87°`).
+    static let firstPersonHorizontalFOVMax = 2.0 * atan(2.0 * tan(45.0 * Double.pi / 180.0)) * 180.0 / Double.pi
     static let defaultThirdPersonHorizontalFOV = 75.0
     /// Pointy-top hex flat-to-flat width, feet. Circumradius `r = width / √3`.
     static let hexFloorWidth = 6.0
@@ -785,7 +787,7 @@ enum RaidMath {
         return cameraY * t <= wallHeight
     }
 
-    /// 1st-person horizontal FOV. Default zoom yields a natural 75°.
+    /// 1st-person horizontal FOV. Default zoom yields ~113.82° (2× the former 75° view width).
     static func firstPersonHorizontalFOV(zoom: Double) -> Double {
         clamp(
             defaultFirstPersonHorizontalFOV / max(zoom, 1e-6),

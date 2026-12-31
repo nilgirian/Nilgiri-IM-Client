@@ -487,12 +487,14 @@ final class RaidMathTests: XCTestCase {
     }
 
     func testFirstPersonHorizontalFOVClampsAroundDefault() {
-        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1), 75, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 0.5), 90, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1), RaidMath.defaultFirstPersonHorizontalFOV, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.defaultFirstPersonHorizontalFOV, 113.82244830326627, accuracy: 1e-6)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 0.5), RaidMath.firstPersonHorizontalFOVMax, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOVMax, 126.86989764584402, accuracy: 1e-6)
         XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 3), 45, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 0.1), 90, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: 0.1), RaidMath.firstPersonHorizontalFOVMax, accuracy: 1e-9)
         XCTAssertGreaterThanOrEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1.2), 45)
-        XCTAssertLessThanOrEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1.2), 90)
+        XCTAssertLessThanOrEqual(RaidMath.firstPersonHorizontalFOV(zoom: 1.2), RaidMath.firstPersonHorizontalFOVMax)
         XCTAssertEqual(RaidMath.defaultThirdPersonHorizontalFOV, 75, accuracy: 1e-9)
     }
 
@@ -1698,10 +1700,53 @@ final class RaidMathTests: XCTestCase {
 
         session.toggleCamera()
         session.setZoom(0.1)
-        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: session.zoom), 90.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: session.zoom), RaidMath.firstPersonHorizontalFOVMax, accuracy: 1e-9)
         session.setZoom(100)
         XCTAssertEqual(RaidMath.firstPersonHorizontalFOV(zoom: session.zoom), 45.0, accuracy: 1e-9)
         session.resetCamera()
         XCTAssertEqual(session.zoom, 1.0, accuracy: 1e-9)
+    }
+
+    func testSandboxLootLeavesCorpseOnFloorMarkedLooted() {
+        let engine = RaidSandboxEngine(playerName: "Nilgirian")
+        engine.setFacing(0)
+        engine.setMove(dx: 1, dz: 0)
+
+        var now: TimeInterval = 1
+        for _ in 0..<800 {
+            now += 0.05
+            engine.tick(dt: 0.05, now: now)
+            if let player = engine.world.selfPlayer, let fido = engine.world.entity(id: "mob-3062") {
+                let gap = hypot(fido.x - player.x, fido.z - player.z) - (player.radius + fido.radius)
+                if gap <= 1.0 { break }
+            }
+        }
+        engine.setMove(dx: 0, dz: 0)
+        engine.setTarget("mob-3062")
+
+        var corpseId: String?
+        for _ in 0..<20 {
+            now += RaidMath.fightRoundInterval + 0.05
+            engine.tick(dt: 0.05, now: now)
+            engine.hotButton("attack", now: now)
+            if let corpse = engine.world.entities.first(where: { $0.kind == .corpse }) {
+                corpseId = corpse.id
+                break
+            }
+        }
+        guard let id = corpseId else {
+            return XCTFail("expected fido to leave a corpse on death")
+        }
+
+        now += RaidMath.actionCadenceInterval + 0.05
+        engine.tap(entityId: id, now: now)
+        guard let remaining = engine.world.entity(id: id) else {
+            return XCTFail("corpse should remain on the floor after looting")
+        }
+        XCTAssertTrue(remaining.isLooted)
+
+        now += RaidMath.actionCadenceInterval + 0.05
+        engine.tap(entityId: id, now: now)
+        XCTAssertTrue(engine.log.last?.contains("already looted") == true)
     }
 }
