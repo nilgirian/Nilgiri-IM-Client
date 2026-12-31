@@ -268,4 +268,39 @@ final class RaidProtocolTests: XCTestCase {
         XCTAssertEqual(message.raidId, "raid-1202-1")
         XCTAssertEqual(message.returnRoomId, 1201)
     }
+
+    func testResumeRaidHandoffWindowAcceptsFreshReplayAndDropsStale() {
+        let now: Int64 = 1_767_200_000_000
+        XCTAssertTrue(IMSession.shouldAcceptRaidHandoff(live: true, lineAtMs: 0, nowMs: now))
+        XCTAssertTrue(IMSession.shouldAcceptRaidHandoff(live: false, lineAtMs: now - 5_000, nowMs: now))
+        XCTAssertTrue(IMSession.shouldAcceptRaidHandoff(live: false, lineAtMs: now - IMSession.raidHandoffLaunchWindowMs, nowMs: now))
+        XCTAssertFalse(IMSession.shouldAcceptRaidHandoff(live: false, lineAtMs: now - IMSession.raidHandoffLaunchWindowMs - 1, nowMs: now))
+        XCTAssertFalse(IMSession.shouldAcceptRaidHandoff(live: false, lineAtMs: 0, nowMs: now))
+    }
+
+    @MainActor
+    func testRaidLaunchStoreAcceptsFreshResumeTokenAndIgnoresStaleDismiss() {
+        let store = RaidLaunchStore()
+        let first = RaidHandoffPayload(
+            raidId: "raid-1", roomId: 1202,
+            wsURL: "wss://nilgiri.net/raid", joinToken: "tok-1"
+        )
+        let resumed = RaidHandoffPayload(
+            raidId: "raid-1", roomId: 1202,
+            wsURL: "wss://nilgiri.net/raid", joinToken: "tok-2"
+        )
+        XCTAssertTrue(store.openLive(first, connectedIMHost: "nilgiri.net"))
+        let firstID = store.presentationID
+        // Duplicate of first token is ignored.
+        XCTAssertFalse(store.openLive(first, connectedIMHost: "nilgiri.net"))
+        // Fresh resume token for the same raid replaces the presentation.
+        XCTAssertTrue(store.openLive(resumed, connectedIMHost: "nilgiri.net"))
+        XCTAssertNotEqual(store.presentationID, firstID)
+        // Stale dismiss from the first session does not close the resumed raid.
+        store.close(ifPresentationID: firstID)
+        XCTAssertTrue(store.presented)
+        // Dismiss from the active resumed session closes it.
+        store.close(ifPresentationID: store.presentationID)
+        XCTAssertFalse(store.presented)
+    }
 }
