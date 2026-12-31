@@ -19,6 +19,7 @@ final class RaidLaunchStore: ObservableObject {
         handoff = nil
         presentationID = "sandbox"
         presented = true
+        RaidOrientation.raidPresented(id: presentationID)
     }
 
     /// Open live raid mode from a `NILGIRI-RAID` handoff. Duplicate
@@ -36,14 +37,16 @@ final class RaidLaunchStore: ObservableObject {
         handoff = payload
         presentationID = key
         presented = true
+        RaidOrientation.raidPresented(id: presentationID)
         return true
     }
 
     func close() {
+        let closingID = presentationID
         presented = false
         handoff = nil
         presentationID = "sandbox"
-        RaidOrientation.restorePlay()
+        RaidOrientation.restorePlay(ifPresentationID: closingID)
     }
 
     /// Ignore a stale dismiss from an older raid session after a resume handoff already replaced it.
@@ -76,6 +79,8 @@ struct RaidView: View {
     @State private var actionSlotsOpenRequest = false
     /// Play-area frame for the right-edge action-menu swipe strip.
     @State private var playFrame: CGRect = .zero
+    /// Presentation this view belongs to, so its disappearance cannot unlock a newer raid.
+    @State private var orientationPresentationID = ""
 
     init(playerName: String, handoff: RaidHandoffPayload? = nil, connectedIMHost: String? = nil) {
         _raid = StateObject(
@@ -194,9 +199,10 @@ struct RaidView: View {
         .statusBarHidden(true)
         .persistentSystemOverlays(.hidden)
         .onAppear {
-            RaidOrientation.lockLandscape()
-            reloadPlayPreferences()
             let currentID = raidLaunch.presentationID
+            orientationPresentationID = currentID
+            RaidOrientation.raidPresented(id: currentID)
+            reloadPlayPreferences()
             raid.onDismiss = {
                 raidLaunch.close(ifPresentationID: currentID)
             }
@@ -204,7 +210,7 @@ struct RaidView: View {
         .onDisappear {
             raid.setStrafe(0)
             raid.shutdown()
-            RaidOrientation.restorePlay()
+            RaidOrientation.restorePlay(ifPresentationID: orientationPresentationID)
         }
         .sheet(isPresented: $showLiveSheet) {
             RaidLiveJoinSheet(raid: raid)

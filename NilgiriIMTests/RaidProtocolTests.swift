@@ -397,4 +397,34 @@ final class RaidProtocolTests: XCTestCase {
         XCTAssertEqual(previous.logLines, [])
         previous.shutdown()
     }
+
+    func testRaidOrientationLockAndStaleDismiss() {
+        var state = RaidOrientationState()
+        XCTAssertEqual(state.mode, .play)
+
+        XCTAssertEqual(state.raidPresented(id: "sandbox"), .raid)
+        XCTAssertEqual(state.mode, .raid)
+        XCTAssertEqual(state.foregroundMode(raidPresented: true), .raid)
+
+        // Resume replaces the cover with a new presentation of the same raid.
+        XCTAssertEqual(state.raidPresented(id: "raid-a"), .raid)
+        XCTAssertFalse(state.raidDismissed(id: "sandbox"), "stale dismiss must not unlock the replacement")
+        XCTAssertEqual(state.mode, .raid)
+        XCTAssertEqual(state.presentationID, "raid-a")
+
+        XCTAssertTrue(state.raidDismissed(id: "raid-a"))
+        XCTAssertEqual(state.mode, .play)
+        XCTAssertNil(state.presentationID)
+        XCTAssertEqual(state.foregroundMode(raidPresented: false), .play)
+
+        // A dismiss with no presentation id closes the current raid.
+        state.raidPresented(id: "raid-b")
+        XCTAssertTrue(state.raidDismissed(id: nil))
+        XCTAssertEqual(state.mode, .play)
+    }
+
+    func testRaidOrientationChoiceStaysLandscape() {
+        XCTAssertEqual(RaidOrientationChoice.raidMask, .landscape)
+        XCTAssertEqual(RaidOrientationChoice.exitGeometry, .portrait)
+    }
 }
