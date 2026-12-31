@@ -44,7 +44,7 @@ final class RaidSceneController: NSObject {
     /// Gap between the top of the body and the bottom of the 2× label plane.
     private static let labelClearance: Float = 0.5
     /// Temporary sandbox-only toggle: draw the old cylinder/cone beside each upright character to compare heights.
-    static let SHOW_SANDBOX_HEIGHT_REFERENCE = true
+    static let SHOW_SANDBOX_HEIGHT_REFERENCE = false
     private static let sandboxHeightRefGap: Float = 1.75
 
     var cameraMode: RaidCameraMode = .thirdPerson

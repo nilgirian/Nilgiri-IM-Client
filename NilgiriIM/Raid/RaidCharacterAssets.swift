@@ -393,9 +393,11 @@ enum RaidCharacterModels {
     /// Model-space lowest point (meters) of each generic NPC death clip's final frame.
     static let genericDeathEndY: [RaidClip: Float] = [.death: -0.440, .death02: -0.460, .death03: -0.478]
 
-    /// Conservative diffuse-based ambient fill so dark textures stay readable under the raid lights
-    /// without glowing or washing out directional shading.
-    static let emissionBoost: CGFloat = 0.35
+    /// Lifts the dark Mixamo diffuse textures (mean linear reflectance ~1.5-4%) while preserving
+    /// directional PBR shading and normal-map contrast.
+    static let diffuseBoost: CGFloat = 2.5
+    /// Conservative diffuse-based ambient fill so shadows stay readable without glowing.
+    static let emissionBoost: CGFloat = 0.45
 
     private static let logLock = NSLock()
     private static var loggedTextureModels: Set<RaidCharacterModel> = []
@@ -495,6 +497,7 @@ enum RaidCharacterModels {
                 material.lightingModel = .physicallyBased
                 material.metalness.contents = NSNumber(value: 0)
                 if material.diffuse.contents != nil {
+                    material.diffuse.intensity = diffuseBoost
                     material.emission.contents = material.diffuse.contents
                     material.emission.intensity = emissionBoost
                 }
