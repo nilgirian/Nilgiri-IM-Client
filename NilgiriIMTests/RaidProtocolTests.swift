@@ -325,4 +325,76 @@ final class RaidProtocolTests: XCTestCase {
         )
         XCTAssertEqual(withoutKeyword.targetKeyword, "streets")
     }
+
+    @MainActor
+    private func makeLogTestSession(_ store: RaidLogStore, raidId: String) -> RaidSession {
+        let handoff = RaidHandoffPayload(
+            raidId: raidId, roomId: 1202, wsURL: "ws://127.0.0.1:1/raid",
+            joinToken: UUID().uuidString, playerId: nil
+        )
+        let session = RaidSession(playerName: "Nilgirian", handoff: handoff, logStore: store)
+        // Keep these tests independent of network callbacks.
+        session.stopLive()
+        return session
+    }
+
+    @MainActor
+    private func startLogTestRaid(_ session: RaidSession, raidId: String) throws {
+        let json = """
+        {"type":"raid_init","raid_id":"__RAID__","room_id":1202,"self_id":"player-1","initiator_id":"player-1",
+         "map":{"length":1000,"width":500,"height_cap":50},"start":{"x":0,"z":250},"tick_hz":25,"entities":[]}
+        """.replacingOccurrences(of: "__RAID__", with: raidId)
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(json))
+    }
+
+    @MainActor
+    func testRaidLogBacklogSurvivesRecreatingSessionForSameRaid() throws {
+        let store = RaidLogStore()
+        let first = makeLogTestSession(store, raidId: "raid-a")
+        XCTAssertEqual(first.logLines, [])
+        XCTAssertNotNil(first.connectionStatus)
+        first.receiveSocketStatus("Connecting to ws://127.0.0.1:1/raid…")
+        first.receiveSocketStatus("Raid socket open. Authenticating…")
+        XCTAssertEqual(first.logLines, [])
+        try startLogTestRaid(first, raidId: "raid-a")
+        first.receiveInboundForTesting(.text(RaidTextMessage(type: "text", lines: ["You hit Fido.", "Fido misses you."])))
+        let backlog = ["Raid started.", "You hit Fido.", "Fido misses you."]
+        XCTAssertEqual(first.logLines, backlog)
+        XCTAssertNil(first.connectionStatus)
+        first.shutdown()
+
+        let resumed = makeLogTestSession(store, raidId: "raid-a")
+        defer { resumed.shutdown() }
+        XCTAssertEqual(resumed.logLines, backlog)
+        XCTAssertEqual(resumed.connectionStatus, "Reconnecting…")
+        resumed.receiveSocketStatus("Connecting to ws://127.0.0.1:1/raid…")
+        resumed.receiveSocketStatus("Raid socket open. Authenticating…")
+        XCTAssertEqual(resumed.logLines, backlog)
+
+        // A late message from the replaced session must not overwrite the restored backlog.
+        first.receiveInboundForTesting(.text(RaidTextMessage(type: "text", lines: ["Late old message."])))
+        try startLogTestRaid(resumed, raidId: "raid-a")
+        XCTAssertEqual(resumed.logLines, backlog)
+        XCTAssertNil(resumed.connectionStatus)
+        resumed.receiveSocketStatus("Raid socket open. Authenticating…")
+        XCTAssertNil(resumed.connectionStatus)
+
+        let again = makeLogTestSession(store, raidId: "raid-a")
+        XCTAssertEqual(again.logLines, backlog)
+        again.shutdown()
+
+        let different = makeLogTestSession(store, raidId: "raid-b")
+        XCTAssertEqual(different.logLines, [])
+        try startLogTestRaid(different, raidId: "raid-b")
+        different.receiveInboundForTesting(.text(RaidTextMessage(type: "text", lines: ["Another raid."])))
+        different.receiveInboundForTesting(.raidEnd(RaidEndMessage(type: "raid_end", reason: "victory")))
+        different.shutdown()
+
+        let afterEnd = makeLogTestSession(store, raidId: "raid-b")
+        XCTAssertEqual(afterEnd.logLines, [])
+        afterEnd.shutdown()
+        let previous = makeLogTestSession(store, raidId: "raid-a")
+        XCTAssertEqual(previous.logLines, [])
+        previous.shutdown()
+    }
 }

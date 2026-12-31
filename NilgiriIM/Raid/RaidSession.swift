@@ -31,6 +31,58 @@ struct RaidCameraState: Equatable {
     )
 }
 
+/// In-memory message backlog retained while the same live raid is parked or its view is recreated.
+@MainActor
+final class RaidLogStore {
+    private var raidId: String?
+    private var playerName: String?
+    private var lines: [String] = []
+    private var initialized = false
+    private var owner: UUID?
+
+    func attach(raidId: String?, playerName: String, owner: UUID) -> [String] {
+        let same = raidId != nil && self.raidId == raidId && self.playerName == playerName
+        if !same {
+            self.raidId = raidId
+            self.playerName = playerName
+            lines = []
+            initialized = false
+        }
+        self.owner = owner
+        return lines
+    }
+
+    func owns(_ owner: UUID) -> Bool { self.owner == owner }
+    func hasInitialized(_ owner: UUID) -> Bool { owns(owner) && initialized }
+
+    func save(_ lines: [String], owner: UUID) {
+        guard owns(owner) else { return }
+        self.lines = lines
+    }
+
+    func markInitialized(_ owner: UUID) {
+        guard owns(owner) else { return }
+        initialized = true
+    }
+
+    func clear(owner: UUID) {
+        guard owns(owner) else { return }
+        clear()
+    }
+
+    func clear() {
+        raidId = nil
+        playerName = nil
+        lines = []
+        initialized = false
+        owner = nil
+    }
+
+    func clear(ifDifferentFrom raidId: String) {
+        if self.raidId != raidId { clear() }
+    }
+}
+
 /// Shared raid session for the landscape viewport. Sandbox runs locally;
 /// live mode speaks `PROTOCOL.md` over WebSocket.
 @MainActor
@@ -38,6 +90,13 @@ final class RaidSession: ObservableObject {
     @Published var world: RaidWorld
     private static let maxLogLines = 50
     @Published var logLines: [String] = []
+    /// Transient connection indicator; never stored in the message backlog.
+    @Published private(set) var connectionStatus: String?
+    private let logStore: RaidLogStore
+    private let logOwner = UUID()
+    private var logRaidId: String?
+    private var attachedLog = false
+    private var awaitingRaidInit = false
     @Published var mode: RaidPlayMode = .sandbox
     @Published var cameraMode: RaidCameraMode = .thirdPerson
     /// 3rd-person orbit. Independent of the 1st-person camera.
@@ -75,7 +134,8 @@ final class RaidSession: ObservableObject {
     private var autoReturnOnEnd = false
     private var returnTask: Task<Void, Never>?
 
-    init(playerName: String, handoff: RaidHandoffPayload? = nil, connectedIMHost: String? = nil) {
+    init(playerName: String, handoff: RaidHandoffPayload? = nil, connectedIMHost: String? = nil, logStore: RaidLogStore? = nil) {
+        self.logStore = logStore ?? RaidLaunchStore.logStore
         self.playerName = playerName
         self.autoJoined = handoff != nil
         self.world = .room1202Sandbox(playerName: playerName)
@@ -91,6 +151,13 @@ final class RaidSession: ObservableObject {
     }
 
     func startSandbox() {
+        if mode == .live || attachedLog {
+            logStore.clear(owner: logOwner)
+        }
+        attachedLog = false
+        logRaidId = nil
+        awaitingRaidInit = false
+        connectionStatus = nil
         cancelAutoReturn()
         stopLive()
         mode = .sandbox
@@ -136,10 +203,13 @@ final class RaidSession: ObservableObject {
     /// one-time join token. The Raid Service expects `auth` as the first frame.
     func startLive(handoff: RaidHandoffPayload, connectedIMHost: String?) {
         liveRaidId = handoff.raidId
+        attachLog(raidId: handoff.raidId)
         liveToken = handoff.joinToken
         autoReturnOnEnd = true
         guard let url = handoff.resolvedWebSocketURL(connectedIMHost: connectedIMHost) else {
             status = "Raid host missing"
+            awaitingRaidInit = false
+            connectionStatus = nil
             appendLog("Raid host missing.")
             scheduleAutoReturn(reason: "missing host")
             return
@@ -156,18 +226,23 @@ final class RaidSession: ObservableObject {
         mode = .live
         ended = false
         liveRaidId = raidId
+        attachLog(raidId: raidId)
         status = "Connecting…"
+        awaitingRaidInit = true
+        connectionStatus = logLines.isEmpty ? "Connecting…" : "Reconnecting…"
         let client = RaidWebSocketClient()
-        client.onStatus = { [weak self] line in
+        client.onStatus = { [weak self, weak client] line in
             Task { @MainActor in
-                self?.status = line
-                self?.appendLog(line)
+                guard let self, let client, self.socket === client else { return }
+                self.receiveSocketStatus(line)
             }
         }
         client.onClosed = { [weak self] reason in
             Task { @MainActor in
                 guard let self else { return }
                 self.status = "Disconnected"
+                self.awaitingRaidInit = false
+                self.connectionStatus = nil
                 self.appendLog(reason)
                 if self.autoReturnOnEnd, self.ended == false {
                     self.ended = true
@@ -509,7 +584,21 @@ final class RaidSession: ObservableObject {
             )
             status = "Live · room \(message.roomId)"
             steerFacing = world.selfPlayer?.facing ?? 0
-            appendLog("Raid started.")
+            awaitingRaidInit = false
+            connectionStatus = nil
+            if !attachedLog || logRaidId != message.raidId {
+                let unboundLines = logRaidId == nil ? logLines : []
+                attachLog(raidId: message.raidId)
+                if !unboundLines.isEmpty {
+                    logLines.append(contentsOf: unboundLines)
+                    logLines = Array(logLines.suffix(Self.maxLogLines))
+                    logStore.save(logLines, owner: logOwner)
+                }
+            }
+            if !logStore.hasInitialized(logOwner), logStore.owns(logOwner) {
+                logStore.markInitialized(logOwner)
+                appendLog("Raid started.")
+            }
         case .stateTick(let message):
             world.tick = message.tick
             mergeTick(message.entities.map { $0.asEntity() }, now: Date().timeIntervalSince1970)
@@ -522,7 +611,10 @@ final class RaidSession: ObservableObject {
         case .raidEnd(let message):
             ended = true
             status = "Raid ended"
+            awaitingRaidInit = false
+            connectionStatus = nil
             appendLog("Raid ended (\(message.reason)).")
+            logStore.clear(owner: logOwner)
             stopLive()
             scheduleAutoReturn(reason: message.reason)
         case .pong:
@@ -732,6 +824,36 @@ final class RaidSession: ObservableObject {
         if logLines.count > Self.maxLogLines {
             logLines.removeFirst(logLines.count - Self.maxLogLines)
         }
+        if attachedLog {
+            logStore.save(logLines, owner: logOwner)
+        }
+    }
+
+    private func attachLog(raidId: String?) {
+        let id = raidId?.isEmpty == false ? raidId : nil
+        // Reconnecting this session must not discard messages received before raid_init.
+        if attachedLog, logRaidId == id, !ended, logStore.owns(logOwner) {
+            logStore.save(logLines, owner: logOwner)
+            return
+        }
+        logLines = logStore.attach(raidId: id, playerName: playerName, owner: logOwner)
+        logRaidId = id
+        attachedLog = true
+    }
+
+    func receiveSocketStatus(_ line: String) {
+        if line.hasPrefix("Connecting to ") || line == "Raid socket open. Authenticating…" {
+            if awaitingRaidInit {
+                status = line
+            }
+            return
+        }
+        status = line
+        appendLog(line)
+    }
+
+    func receiveInboundForTesting(_ inbound: RaidInbound) {
+        handle(inbound)
     }
 }
 

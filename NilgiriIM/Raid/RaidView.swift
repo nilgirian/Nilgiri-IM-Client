@@ -4,6 +4,7 @@ import UIKit
 /// Unobtrusive launch flag shared by login, the play screen, and RootView.
 @MainActor
 final class RaidLaunchStore: ObservableObject {
+    static let logStore = RaidLogStore()
     @Published var presented = false
     /// Live handoff for the cover now on screen. Nil is the offline sandbox.
     @Published var handoff: RaidHandoffPayload?
@@ -14,6 +15,7 @@ final class RaidLaunchStore: ObservableObject {
     private var consumedHandoffs: Set<String> = []
 
     func open() {
+        Self.logStore.clear()
         handoff = nil
         presentationID = "sandbox"
         presented = true
@@ -29,6 +31,7 @@ final class RaidLaunchStore: ObservableObject {
             return false
         }
         consumedHandoffs.insert(key)
+        Self.logStore.clear(ifDifferentFrom: payload.raidId)
         self.connectedIMHost = connectedIMHost
         handoff = payload
         presentationID = key
@@ -309,9 +312,34 @@ struct RaidView: View {
                 .frame(maxWidth: min(width * 0.62, 520), minHeight: 54, maxHeight: 82, alignment: .leading)
                 .background(Color.black.opacity(0.55))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
-                .onChange(of: raid.logLines.count) { _, count in
-                    if count > 0 {
-                        proxy.scrollTo(count - 1, anchor: .bottom)
+                .defaultScrollAnchor(.bottom)
+                .onAppear {
+                    if !raid.logLines.isEmpty {
+                        proxy.scrollTo(raid.logLines.count - 1, anchor: .bottom)
+                    }
+                }
+                .onChange(of: raid.logLines) { _, lines in
+                    if !lines.isEmpty {
+                        proxy.scrollTo(lines.count - 1, anchor: .bottom)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if let connectionStatus = raid.connectionStatus {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(.white)
+                            Text(connectionStatus)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .fixedSize()
+                        .alignmentGuide(.top) { dimensions in dimensions[.bottom] + 4 }
+                        .allowsHitTesting(false)
                     }
                 }
             }
