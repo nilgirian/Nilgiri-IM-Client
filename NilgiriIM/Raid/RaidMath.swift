@@ -70,7 +70,8 @@ enum RaidMath {
     static let defaultThirdPersonRadius = 97.0 / sin(Double.pi / 4)
     static let thirdPersonHemisphereRadius = defaultThirdPersonRadius
     static let thirdPersonRadiusMin = 20.0
-    static let thirdPersonRadiusMax = 450.0
+    static let thirdPersonRadiusMax = 248.0
+    static let thirdPersonCameraHeightMax = 250.0
     static let defaultZoom = 1.0
     static let minCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMax
     static let maxCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMin
@@ -703,7 +704,7 @@ enum RaidMath {
         let radius = thirdPersonRadius(zoom: zoom)
         let elevation = clampOrbitPitch(elevation, firstPerson: false)
         let horizontal = radius * cos(elevation)
-        let y = thirdPersonTargetY + radius * sin(elevation)
+        let y = Swift.min(thirdPersonTargetY + radius * sin(elevation), thirdPersonCameraHeightMax)
         let yaw = lockedCameraPositionYaw(playerFacing: playerFacing, orbitYaw: orbitYaw)
         return (
             playerX + cos(yaw) * horizontal,

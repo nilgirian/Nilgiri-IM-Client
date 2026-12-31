@@ -39,9 +39,9 @@ final class RaidSceneController: NSObject {
     private var labelImageCache: [String: UIImage] = [:]
     /// Last label appearance applied to each entity, so geometry rebuilds only on change.
     private var appliedLabelKeys: [String: String] = [:]
-    /// Twice the old `SCNText` world height (`6 pt × 0.35 ≈ 2.1 ft`). One nameplate line.
-    private static let labelLineWorldHeight: CGFloat = 4.4
-    /// Gap between the top of the body and the bottom of the 2× label plane.
+    /// One nameplate line: a quarter of the previous 4.4 ft height.
+    private static let labelLineWorldHeight: CGFloat = 4.4 / 4
+    /// Gap between the top of the body and the bottom of the label plane.
     private static let labelClearance: Float = 0.5
     /// Temporary sandbox-only toggle: draw the old cylinder/cone beside each upright character to compare heights.
     static let SHOW_SANDBOX_HEIGHT_REFERENCE = false
@@ -150,20 +150,20 @@ final class RaidSceneController: NSObject {
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 400
+        ambient.light?.intensity = 320
         ambient.light?.color = UIColor(white: 0.7, alpha: 1)
         scene.rootNode.addChildNode(ambient)
 
         let sun = SCNNode()
         sun.light = SCNLight()
         sun.light?.type = .directional
-        sun.light?.intensity = 800
+        sun.light?.intensity = 640
         sun.light?.castsShadow = false
         sun.eulerAngles = SCNVector3(-0.9, 0.6, 0)
         scene.rootNode.addChildNode(sun)
 
         scene.background.contents = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
-        // Keep the 1000×500 room readable from the ~100–450 ft tactical camera.
+        // Keep the 1000×500 room readable from the ~100–250 ft tactical camera.
         scene.fogStartDistance = 900
         scene.fogEndDistance = 1900
         scene.fogColor = UIColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1)
@@ -1081,7 +1081,7 @@ final class RaidSceneController: NSObject {
     }
 
     /// Bold system text with a crisp drop shadow: white by default, light-red while the attacker flash is active.
-    /// `6 pt` down-right in the `72 pt` bitmap is about `2` screen pixels on the `4.4 ft` plane from the 100 ft camera.
+    /// The crisp down-right black drop shadow scales uniformly with the label plane.
     /// Multi-line plates stay centered so wrapped NPC short descriptions sit over the cone.
     private func cachedLabelImage(_ text: String, flashing: Bool) -> UIImage {
         let key = labelCacheKey(text: text, flashing: flashing)
