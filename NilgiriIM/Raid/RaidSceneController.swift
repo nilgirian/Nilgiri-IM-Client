@@ -17,6 +17,10 @@ final class RaidSceneController: NSObject {
     private var mapLength = RaidMath.defaultMapLength
     private var mapWidth = RaidMath.defaultMapWidth
     private var selfId = ""
+    /// Animated Mixamo bodies by entity id. Missing entries fall back to cylinders / cones.
+    private var characters: [String: RaidCharacterInstance] = [:]
+    private var lastPositions: [String: (x: Double, z: Double)] = [:]
+    private var lastAnimationTime: [String: TimeInterval] = [:]
     private var westWall: SCNNode?
     private var eastWall: SCNNode?
     private var southWall: SCNNode?
@@ -75,6 +79,9 @@ final class RaidSceneController: NSObject {
             entityNodes[id] = nil
             bodyKeys[id] = nil
             appliedLabelKeys[id] = nil
+            characters[id] = nil
+            lastPositions[id] = nil
+            lastAnimationTime[id] = nil
         }
 
         if let targeted = world.targetedId, let entity = world.entity(id: targeted) {
@@ -650,13 +657,22 @@ final class RaidSceneController: NSObject {
         let body = SCNNode()
         body.name = "body"
         root.addChildNode(body)
+        if let model = characterModel(for: entity), let instance = RaidCharacterLibrary.shared.makeInstance(model) {
+            characters[entity.id] = instance
+            body.addChildNode(instance.root)
+            let wedge = SCNNode(geometry: Self.makeFrontWedgeGeometry())
+            wedge.name = "wedge"
+            root.addChildNode(wedge)
+        }
         let plate = nameplateText(for: entity)
         let label = makeLabel(plate, flashing: false)
         label.name = "label"
         root.addChildNode(label)
         appliedLabelKeys[entity.id] = labelCacheKey(text: plate, flashing: false)
-        applyGeometry(body: body, entity: entity)
-        applyBodyPose(body: body, entity: entity)
+        if characters[entity.id] == nil {
+            applyGeometry(body: body, entity: entity)
+            applyBodyPose(body: body, entity: entity)
+        }
         return root
     }
 
@@ -665,9 +681,18 @@ final class RaidSceneController: NSObject {
         // Local +X must land on world `(cos(facing), 0, sin(facing))`.
         node.eulerAngles.y = Float(RaidMath.sceneKitYaw(facing: entity.facing))
         if let body = node.childNode(withName: "body", recursively: false) {
-            applyGeometry(body: body, entity: entity)
-            applyBodyPose(body: body, entity: entity)
-            tint(body: body, entity: entity)
+            if let character = characters[entity.id] {
+                updateCharacter(character, body: body, entity: entity)
+            } else {
+                applyGeometry(body: body, entity: entity)
+                applyBodyPose(body: body, entity: entity)
+                tint(body: body, entity: entity)
+            }
+        }
+        if let wedge = node.childNode(withName: "wedge", recursively: false) {
+            let radius = Float(max(entity.radius, 0.5)) * 1.15
+            wedge.scale = SCNVector3(radius, 1, radius)
+            wedge.isHidden = entity.isFallen
         }
         if let label = node.childNode(withName: "label", recursively: false) {
             let plate = nameplateText(for: entity)
@@ -693,6 +718,129 @@ final class RaidSceneController: NSObject {
             node.childNode(withName: "body", recursively: false)?.isHidden = false
             node.childNode(withName: "label", recursively: false)?.isHidden = false
         }
+        if entity.kind == .player, cameraMode == .firstPerson, entity.id == selfId {
+            node.childNode(withName: "wedge", recursively: false)?.isHidden = true
+        }
+    }
+
+    // MARK: - Mixamo characters
+
+    /// Which Mixamo model an entity uses, or nil for the cylinder / cone / box stand-in.
+    /// Players: female → Arissa, male or unknown (including the sandbox) → Paladin.
+    /// NPCs and mobs, including the boss and their corpses → generic NPC.
+    /// A missing model file falls back to the primitive stand-in.
+    static func characterModel(for entity: RaidEntity) -> RaidCharacterModel? {
+        switch entity.kind {
+        case .player:
+            return playerModel(modelId: entity.modelId)
+        case .mob:
+            return .genericNPC
+        case .corpse:
+            return entity.isPlayerCorpse ? playerModel(modelId: entity.modelId) : .genericNPC
+        case .item, .obstacle:
+            return nil
+        }
+    }
+
+    /// The raid protocol has no sex field today. Honor `model_id` if it ever names one; otherwise Paladin.
+    static func playerModel(modelId: String) -> RaidCharacterModel {
+        let id = modelId.lowercased()
+        if id.contains("female") || id.contains("arissa") {
+            return .arissa
+        }
+        return .paladin
+    }
+
+    /// Sizes the model to the entity height, stands it on the floor facing local +X, and advances its animation.
+    private func updateCharacter(_ character: RaidCharacterInstance, body: SCNNode, entity: RaidEntity) {
+        if body.geometry != nil {
+            body.geometry = nil
+        }
+        bodyKeys[entity.id] = "character"
+        body.eulerAngles = SCNVector3Zero
+        body.position = SCNVector3Zero
+        let scale = Float(entity.height) / character.restHeight
+        character.root.scale = SCNVector3(scale, scale, scale)
+        // The model faces +Z; local +X is the facing direction, so yaw it by +90°.
+        character.root.eulerAngles = SCNVector3(0, Float.pi / 2, 0)
+        character.root.position = SCNVector3(0, -character.footOffset * scale, 0)
+
+        let now = Date().timeIntervalSince1970
+        let dt: Double
+        if let last = lastAnimationTime[entity.id] {
+            dt = min(max(now - last, 0), 0.25)
+        } else {
+            dt = 0
+        }
+        lastAnimationTime[entity.id] = now
+
+        var speed = 0.0
+        var moveAngle = 0.0
+        if let last = lastPositions[entity.id], dt > 1e-4 {
+            let dx = entity.x - last.x
+            let dz = entity.z - last.z
+            let distance = hypot(dx, dz)
+            if distance < 20 {
+                speed = distance / dt
+                let moveDirection = RaidMath.facing(dx: dx, dz: dz)
+                // Positive = toward the character's right (facing grows toward +Z from +X).
+                moveAngle = RaidMath.wrapAngle(moveDirection - entity.facing)
+            }
+        }
+        lastPositions[entity.id] = (entity.x, entity.z)
+        let moving = speed > 0.5 && entity.isFallen == false
+
+        let fallen = entity.isFallen
+        let observation = RaidAnimationObservation(
+            dt: dt,
+            speed: speed,
+            moveAngle: moveAngle,
+            isMoving: moving,
+            animState: entity.animState,
+            isDead: fallen,
+            hp: entity.hp
+        )
+        character.animator.update(observation, library: .shared)
+        if let pose = character.animator.pose(library: .shared) {
+            character.apply(pose: character.retargeter.retarget(pose))
+        }
+        applyCharacterTint(character, entity: entity)
+    }
+
+    /// Petrified characters turn gray; otherwise keep the model's own materials.
+    private func applyCharacterTint(_ character: RaidCharacterInstance, entity: RaidEntity) {
+        let stone = entity.isPetrified || entity.animState == .stone
+        character.root.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            for material in geometry.materials {
+                material.multiply.contents = stone ? UIColor(white: 0.55, alpha: 1) : UIColor.white
+            }
+        }
+    }
+
+    /// Flat yellow quarter disc on the floor in front of a model, centred on local +X (`[-π/4, +π/4]`), unit radius.
+    private static func makeFrontWedgeGeometry() -> SCNGeometry {
+        let half = Float(RaidMath.frontQuarterHalfAngle)
+        let segments = 8
+        var vertices: [SCNVector3] = [SCNVector3(0, 0.04, 0)]
+        for i in 0...segments {
+            let a = -half + (2 * half) * Float(i) / Float(segments)
+            vertices.append(SCNVector3(cos(a), 0.04, sin(a)))
+        }
+        var indices: [Int32] = []
+        for i in 0..<segments {
+            indices.append(contentsOf: [0, Int32(i + 1), Int32(i + 2)])
+        }
+        let source = SCNGeometrySource(vertices: vertices)
+        let element = SCNGeometryElement(indices: indices, primitiveType: .triangles)
+        let geometry = SCNGeometry(sources: [source], elements: [element])
+        let material = SCNMaterial()
+        material.diffuse.contents = UIColor.systemYellow
+        material.emission.contents = UIColor.systemYellow.withAlphaComponent(0.35)
+        material.lightingModel = .constant
+        material.isDoubleSided = true
+        geometry.materials = [material]
+        return geometry
     }
 
     private func applyGeometry(body: SCNNode, entity: RaidEntity) {
