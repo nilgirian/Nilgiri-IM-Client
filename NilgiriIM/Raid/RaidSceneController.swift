@@ -58,7 +58,7 @@ final class RaidSceneController: NSObject {
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
     var orbitYaw: Float = 0
-    /// 3rd-person elevation in radians. Default `π / 4` sits 50 ft above the floor.
+    /// 3rd-person elevation in radians. Default `π / 4` sits 25 ft above the floor.
     var orbitPitch: Float = Float(RaidMath.defaultOrbitPitch)
     var zoom: Float = Float(RaidMath.defaultZoom)
 

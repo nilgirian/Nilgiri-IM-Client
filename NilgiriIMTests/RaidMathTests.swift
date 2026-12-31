@@ -329,7 +329,7 @@ final class RaidMathTests: XCTestCase {
         let radius = RaidMath.thirdPersonRadius(zoom: RaidMath.defaultZoom)
         XCTAssertEqual(RaidMath.defaultOrbitPitch, Double.pi / 4, accuracy: 1e-9)
         XCTAssertEqual(radius, RaidMath.defaultThirdPersonRadius, accuracy: 1e-9)
-        XCTAssertEqual(radius, 47.0 / sin(Double.pi / 4), accuracy: 1e-9)
+        XCTAssertEqual(radius, 22.0 / sin(Double.pi / 4), accuracy: 1e-9)
 
         let defaultPose = RaidMath.thirdPersonCameraPose(
             playerX: playerX,
@@ -339,10 +339,10 @@ final class RaidMathTests: XCTestCase {
             elevation: RaidMath.defaultOrbitPitch,
             zoom: RaidMath.defaultZoom
         )
-        XCTAssertGreaterThanOrEqual(defaultPose.y, 49)
-        XCTAssertLessThanOrEqual(defaultPose.y, 51)
+        XCTAssertGreaterThanOrEqual(defaultPose.y, 24)
+        XCTAssertLessThanOrEqual(defaultPose.y, 26)
         let defaultHorizontal = hypot(defaultPose.x - playerX, defaultPose.z - playerZ)
-        XCTAssertEqual(defaultHorizontal, 47, accuracy: 0.01)
+        XCTAssertEqual(defaultHorizontal, 22, accuracy: 0.01)
 
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.maxCameraZoom), 20, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 248, accuracy: 1e-9)
@@ -674,7 +674,7 @@ final class RaidMathTests: XCTestCase {
     func testDefaultThirdPersonCameraHeightIsAbout100Feet() {
         XCTAssertEqual(RaidMath.defaultOrbitPitch, Double.pi / 4, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.defaultThirdPersonElevation, Double.pi / 4, accuracy: 1e-9)
-        XCTAssertEqual(RaidMath.defaultThirdPersonRadius, 47.0 / sin(Double.pi / 4), accuracy: 1e-9)
+        XCTAssertEqual(RaidMath.defaultThirdPersonRadius, 22.0 / sin(Double.pi / 4), accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonHemisphereRadius, RaidMath.defaultThirdPersonRadius, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonTargetY, 3.0, accuracy: 1e-9)
         let pose = RaidMath.thirdPersonCameraPose(
@@ -687,11 +687,11 @@ final class RaidMathTests: XCTestCase {
         )
         let height = RaidMath.defaultThirdPersonCameraHeight()
         XCTAssertEqual(height, pose.y, accuracy: 1e-9)
-        XCTAssertGreaterThanOrEqual(height, 49)
-        XCTAssertLessThanOrEqual(height, 51)
-        XCTAssertEqual(height, 50.0, accuracy: 1e-9)
+        XCTAssertGreaterThanOrEqual(height, 24)
+        XCTAssertLessThanOrEqual(height, 26)
+        XCTAssertEqual(height, 25.0, accuracy: 1e-9)
         let horizontal = hypot(pose.x, pose.z)
-        XCTAssertEqual(horizontal, 47.0, accuracy: 1e-9)
+        XCTAssertEqual(horizontal, 22.0, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: 1), RaidMath.defaultThirdPersonRadius, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.maxCameraZoom), 20, accuracy: 1e-9)
         XCTAssertEqual(RaidMath.thirdPersonRadius(zoom: RaidMath.minCameraZoom), 248, accuracy: 1e-9)
@@ -767,11 +767,11 @@ final class RaidMathTests: XCTestCase {
 
         session.adjustOrbitYaw(by: 0.4)
         session.adjustOrbitPitch(by: 0.1)
-        session.setZoom(2)
+        session.setZoom(1.4)
         let thirdAfterAdjust = session.thirdPersonCamera
         XCTAssertEqual(thirdAfterAdjust.yaw, 0.4, accuracy: 1e-9)
         XCTAssertEqual(thirdAfterAdjust.pitch, Double.pi / 4 + 0.1, accuracy: 1e-9)
-        XCTAssertEqual(thirdAfterAdjust.zoom, 2, accuracy: 1e-9)
+        XCTAssertEqual(thirdAfterAdjust.zoom, 1.4, accuracy: 1e-9)
         XCTAssertEqual(session.firstPersonCamera, .firstPersonDefault)
 
         session.toggleCamera()
@@ -803,7 +803,7 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(session.thirdPersonCamera, thirdAfterAdjust)
         XCTAssertEqual(session.orbitYaw, 0.4, accuracy: 1e-9)
         XCTAssertEqual(session.orbitPitch, Double.pi / 4 + 0.1, accuracy: 1e-9)
-        XCTAssertEqual(session.zoom, 2, accuracy: 1e-9)
+        XCTAssertEqual(session.zoom, 1.4, accuracy: 1e-9)
         XCTAssertEqual(session.firstPersonCamera, .firstPersonDefault)
 
         session.resetCamera()
@@ -820,9 +820,9 @@ final class RaidMathTests: XCTestCase {
             elevation: session.orbitPitch,
             zoom: session.zoom
         )
-        XCTAssertGreaterThanOrEqual(resetPose.y, 49)
-        XCTAssertLessThanOrEqual(resetPose.y, 51)
-        XCTAssertEqual(hypot(resetPose.x - 2, resetPose.z - 250), 47, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(resetPose.y, 24)
+        XCTAssertLessThanOrEqual(resetPose.y, 26)
+        XCTAssertEqual(hypot(resetPose.x - 2, resetPose.z - 250), 22, accuracy: 0.01)
     }
 
     func testHexFloorAndBrickWallRepeatsKeepWorldTileSizes() {
@@ -1655,7 +1655,7 @@ final class RaidMathTests: XCTestCase {
             playerX: 0, playerZ: 0, playerFacing: 0, orbitYaw: 0,
             elevation: RaidMath.defaultOrbitPitch, zoom: RaidMath.defaultZoom
         )
-        XCTAssertEqual(pose.y, 50, accuracy: 1e-9)
+        XCTAssertEqual(pose.y, 25, accuracy: 1e-9)
         XCTAssertEqual(atan2(pose.y - 3, hypot(pose.x, pose.z)), Double.pi / 4, accuracy: 1e-9)
     }
 }
