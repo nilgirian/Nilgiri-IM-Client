@@ -37,6 +37,11 @@ final class RaidSceneController: NSObject {
     private lazy var entranceMarkerTexture = makeEntranceMarkerTexture()
     /// Rasterized floating-label bitmaps keyed by text plus the flash flag.
     private var labelImageCache: [String: UIImage] = [:]
+    /// Black glyph bitmaps for the separate screen-space drop-shadow billboard.
+    private var labelShadowCache: [String: UIImage] = [:]
+    /// Viewport size in physical pixels, used to keep the nameplate shadow about 2 px.
+    var viewportPixelSize = CGSize(width: 1, height: 1)
+    private static let nameplateShadowPixels: Float = 2
     /// Last label appearance applied to each entity, so geometry rebuilds only on change.
     private var appliedLabelKeys: [String: String] = [:]
     /// One nameplate line: a quarter of the previous 4.4 ft height.
@@ -116,6 +121,7 @@ final class RaidSceneController: NSObject {
         }
 
         updateCamera(world: world)
+        updateNameplateShadows()
     }
 
     func entityId(from hit: SCNHitTestResult) -> String? {
@@ -685,6 +691,9 @@ final class RaidSceneController: NSObject {
         let label = makeLabel(plate, flashing: false)
         label.name = "label"
         root.addChildNode(label)
+        let shadow = makeLabelShadow(plate)
+        shadow.name = "labelShadow"
+        root.addChildNode(shadow)
         appliedLabelKeys[entity.id] = labelCacheKey(text: plate, flashing: false)
         if characters[entity.id] == nil {
             applyGeometry(body: body, entity: entity)
@@ -718,6 +727,9 @@ final class RaidSceneController: NSObject {
                 applyLabel(label, text: plate, flashing: flashing)
                 appliedLabelKeys[entity.id] = key
             }
+            if let shadow = node.childNode(withName: "labelShadow", recursively: false) {
+                applyLabelShadow(shadow, text: plate)
+            }
             // Plane pivot is the centre, so lift by half the stacked line height plus clearance.
             let planeHeight = Float(labelPlaneHeight(for: plate))
             let labelY: Float
@@ -728,15 +740,18 @@ final class RaidSceneController: NSObject {
                 labelY = top + Self.labelClearance + planeHeight / 2
             }
             label.position = SCNVector3(0, labelY, 0)
+            node.childNode(withName: "labelShadow", recursively: false)?.position = SCNVector3(0, labelY, 0)
         }
         let hideSelf = entity.kind == .player && cameraMode == .firstPerson && entity.id == selfId
         if hideSelf {
             node.childNode(withName: "body", recursively: false)?.isHidden = true
             node.childNode(withName: "label", recursively: false)?.isHidden = true
+            node.childNode(withName: "labelShadow", recursively: false)?.isHidden = true
             node.childNode(withName: "wedge", recursively: false)?.isHidden = true
         } else {
             node.childNode(withName: "body", recursively: false)?.isHidden = false
             node.childNode(withName: "label", recursively: false)?.isHidden = false
+            node.childNode(withName: "labelShadow", recursively: false)?.isHidden = false
         }
         updateHeightReference(node: node, entity: entity, hideSelf: hideSelf)
     }
@@ -1081,7 +1096,7 @@ final class RaidSceneController: NSObject {
     }
 
     /// Bold system text with a crisp drop shadow: white by default, light-red while the attacker flash is active.
-    /// The crisp down-right black drop shadow scales uniformly with the label plane.
+    /// The drop shadow is a separate black billboard, offset down-right by about 2 screen pixels.
     /// Multi-line plates stay centered so wrapped NPC short descriptions sit over the cone.
     private func cachedLabelImage(_ text: String, flashing: Bool) -> UIImage {
         let key = labelCacheKey(text: text, flashing: flashing)
@@ -1092,17 +1107,12 @@ final class RaidSceneController: NSObject {
         let fill = flashing
             ? UIColor(red: 1.0, green: 0.48, blue: 0.48, alpha: 1)
             : UIColor.white
-        let shadow = NSShadow()
-        shadow.shadowColor = UIColor.black
-        shadow.shadowBlurRadius = 0
-        shadow.shadowOffset = CGSize(width: 6, height: 6)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byClipping
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: fill,
-            .shadow: shadow,
             .paragraphStyle: paragraph
         ]
         let attributed = NSAttributedString(string: text.isEmpty ? " " : text, attributes: attributes)
@@ -1114,10 +1124,10 @@ final class RaidSceneController: NSObject {
         )
         let textSize = CGSize(width: ceil(textBounds.width), height: ceil(textBounds.height))
         let padding: CGFloat = 12
-        // Extra room on the right and bottom so the 6 pt shadow never clips.
+        // Keep the previous canvas, which reserved 6 pt for the baked shadow, so glyph size stays the same.
         let size = CGSize(
-            width: max(1, ceil(textSize.width + padding * 2 + shadow.shadowOffset.width)),
-            height: max(1, ceil(textSize.height + padding * 2 + shadow.shadowOffset.height))
+            width: max(1, ceil(textSize.width + padding * 2 + 6)),
+            height: max(1, ceil(textSize.height + padding * 2 + 6))
         )
         let format = UIGraphicsImageRendererFormat()
         format.scale = 3
@@ -1132,6 +1142,107 @@ final class RaidSceneController: NSObject {
         }
         labelImageCache[key] = image
         return image
+    }
+
+    private func makeLabelShadow(_ text: String) -> SCNNode {
+        let node = SCNNode()
+        node.constraints = [SCNBillboardConstraint()]
+        node.renderingOrder = 9
+        applyLabelShadow(node, text: text)
+        return node
+    }
+
+    private func applyLabelShadow(_ node: SCNNode, text: String) {
+        let image = cachedShadowImage(text)
+        let aspect = image.size.width / max(image.size.height, 1)
+        let height = labelPlaneHeight(for: text)
+        let width = height * aspect
+        let plane: SCNPlane
+        if let existing = node.geometry as? SCNPlane {
+            plane = existing
+            plane.width = width
+            plane.height = height
+        } else {
+            plane = SCNPlane(width: width, height: height)
+            node.geometry = plane
+        }
+        let material = plane.firstMaterial ?? SCNMaterial()
+        material.diffuse.contents = image
+        material.lightingModel = .constant
+        material.isDoubleSided = true
+        material.writesToDepthBuffer = false
+        material.readsFromDepthBuffer = true
+        material.blendMode = .alpha
+        material.transparencyMode = .aOne
+        plane.materials = [material]
+        node.renderingOrder = 9
+    }
+
+    private func cachedShadowImage(_ text: String) -> UIImage {
+        if let cached = labelShadowCache[text] {
+            return cached
+        }
+        let font = UIFont.systemFont(ofSize: 72, weight: .bold)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byClipping
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor.black,
+            .paragraphStyle: paragraph
+        ]
+        let attributed = NSAttributedString(string: text.isEmpty ? " " : text, attributes: attributes)
+        let unconstrained = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let textBounds = attributed.boundingRect(
+            with: unconstrained,
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        let textSize = CGSize(width: ceil(textBounds.width), height: ceil(textBounds.height))
+        let padding: CGFloat = 12
+        let size = CGSize(
+            width: max(1, ceil(textSize.width + padding * 2 + 6)),
+            height: max(1, ceil(textSize.height + padding * 2 + 6))
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 3
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        let image = renderer.image { _ in
+            attributed.draw(
+                with: CGRect(x: padding, y: padding, width: textSize.width, height: textSize.height),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                context: nil
+            )
+        }
+        labelShadowCache[text] = image
+        return image
+    }
+
+    /// Offset each nameplate shadow down-right by about 2 physical screen pixels,
+    /// independent of label scale and camera distance.
+    private func updateNameplateShadows() {
+        let viewportWidth = Float(viewportPixelSize.width)
+        guard viewportWidth > 1, let camera = cameraNode.camera else { return }
+        let fov = Float(camera.fieldOfView) * .pi / 180
+        let cam = cameraNode.simdWorldPosition
+        let forward = -cameraNode.simdWorldTransform.columns.2
+        let right = cameraNode.simdWorldTransform.columns.0
+        let up = cameraNode.simdWorldTransform.columns.1
+        for (_, node) in entityNodes {
+            guard let label = node.childNode(withName: "label", recursively: false),
+                  let shadow = node.childNode(withName: "labelShadow", recursively: false) else { continue }
+            let labelPos = label.simdWorldPosition
+            let depth = simd_dot(labelPos - cam, SIMD3<Float>(forward.x, forward.y, forward.z))
+            guard depth > 0.01 else { continue }
+            let worldPerPixel = 2 * depth * tan(fov / 2) / viewportWidth
+            let offset = Self.nameplateShadowPixels * worldPerPixel
+            let world = labelPos
+                + SIMD3<Float>(right.x, right.y, right.z) * offset
+                - SIMD3<Float>(up.x, up.y, up.z) * offset
+                + SIMD3<Float>(forward.x, forward.y, forward.z) * (offset * 0.05)
+            shadow.simdWorldPosition = world
+        }
     }
 
     private func updateCamera(world: RaidWorld) {

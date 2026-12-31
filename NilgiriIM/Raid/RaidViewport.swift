@@ -35,6 +35,10 @@ struct RaidViewport: UIViewRepresentable {
 
         context.coordinator.view = view
         context.coordinator.controller.playMode = session.mode
+        context.coordinator.controller.viewportPixelSize = CGSize(
+            width: view.bounds.width * view.contentScaleFactor,
+            height: view.bounds.height * view.contentScaleFactor
+        )
         context.coordinator.controller.apply(world: session.world)
         return view
     }
@@ -46,6 +50,10 @@ struct RaidViewport: UIViewRepresentable {
         context.coordinator.controller.orbitYaw = Float(session.orbitYaw)
         context.coordinator.controller.orbitPitch = Float(session.orbitPitch)
         context.coordinator.controller.zoom = Float(session.zoom)
+        context.coordinator.controller.viewportPixelSize = CGSize(
+            width: view.bounds.width * view.contentScaleFactor,
+            height: view.bounds.height * view.contentScaleFactor
+        )
         context.coordinator.controller.onTapEntity = { id in
             session.tapEntity(id)
         }
