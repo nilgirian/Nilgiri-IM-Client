@@ -19,6 +19,8 @@ enum RaidMath {
     static let meleeReach = 3.0
     static let aoeRadius = 25.0
     static let heightCap = 50.0
+    /// Visual height of the four perimeter walls, feet. Independent of the map height cap.
+    static let perimeterWallHeight = 15.0
     static let defaultMapLength = 1000.0
     static let defaultMapWidth = 500.0
     static let defaultTickHz = 25.0
@@ -67,9 +69,9 @@ enum RaidMath {
     static let firstPersonPitchMax = 0.65
     /// 3rd-person look target and hemisphere centre, feet above the floor.
     static let thirdPersonTargetY = 3.0
-    /// Default hemisphere radius at `zoom = 1`. `R = 97 / sin(π/4) ≈ 137.1787 ft`.
-    /// `3.0 + R * sin(π/4) = 100.0 ft` above the floor; horizontal distance is `97.0 ft`.
-    static let defaultThirdPersonRadius = 97.0 / sin(Double.pi / 4)
+    /// Default hemisphere radius at `zoom = 1`. `R = 47 / sin(π/4) ≈ 66.4680 ft`.
+    /// `3.0 + R * sin(π/4) = 50.0 ft` above the floor; horizontal distance is `47.0 ft`.
+    static let defaultThirdPersonRadius = (50.0 - thirdPersonTargetY) / sin(Double.pi / 4)
     static let thirdPersonHemisphereRadius = defaultThirdPersonRadius
     static let thirdPersonRadiusMin = 20.0
     static let thirdPersonRadiusMax = 248.0
@@ -659,7 +661,7 @@ enum RaidMath {
         clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
     }
 
-    /// Hemisphere radius. Default `zoom = 1` yields `R ≈ 137.1787 ft`.
+    /// Hemisphere radius. Default `zoom = 1` yields `R ≈ 66.4680 ft`.
     static func thirdPersonRadius(zoom: Double) -> Double {
         thirdPersonHemisphereRadius / clampZoom(zoom)
     }
@@ -724,7 +726,8 @@ enum RaidMath {
         )
     }
 
-    /// True when the camera-to-player segment crosses this perimeter wall plane.
+    /// True when the camera-to-player segment crosses this perimeter wall and the wall hides the player.
+    /// Without `cameraY`, only the horizontal crossing is tested.
     static func perimeterWallOccludesPlayer(
         wall: RaidPerimeterWall,
         cameraX: Double,
@@ -733,18 +736,38 @@ enum RaidMath {
         playerZ: Double,
         mapLength: Double = defaultMapLength,
         mapWidth: Double = defaultMapWidth,
-        margin: Double = wallOcclusionMargin
+        margin: Double = wallOcclusionMargin,
+        cameraY: Double? = nil,
+        wallHeight: Double = perimeterWallHeight
     ) -> Bool {
+        let crosses: Bool
+        let cameraOut: Double
+        let playerOut: Double
         switch wall {
         case .west:
-            return cameraX < margin && playerX >= 0
+            crosses = cameraX < margin && playerX >= 0
+            cameraOut = -cameraX
+            playerOut = -playerX
         case .east:
-            return cameraX > mapLength - margin && playerX <= mapLength
+            crosses = cameraX > mapLength - margin && playerX <= mapLength
+            cameraOut = cameraX - mapLength
+            playerOut = playerX - mapLength
         case .south:
-            return cameraZ < margin && playerZ >= 0
+            crosses = cameraZ < margin && playerZ >= 0
+            cameraOut = -cameraZ
+            playerOut = -playerZ
         case .north:
-            return cameraZ > mapWidth - margin && playerZ <= mapWidth
+            crosses = cameraZ > mapWidth - margin && playerZ <= mapWidth
+            cameraOut = cameraZ - mapWidth
+            playerOut = playerZ - mapWidth
         }
+        guard crosses else { return false }
+        guard let cameraY, cameraY.isFinite else { return true }
+        let span = cameraOut - playerOut
+        guard span > 1e-9 else { return cameraY <= wallHeight }
+        // Check the lowest sight line, from the camera to the player's feet.
+        let t = Swift.min(Swift.max(-playerOut / span, 0), 1)
+        return cameraY * t <= wallHeight
     }
 
     /// 1st-person horizontal FOV. Default zoom yields a natural 75°.
