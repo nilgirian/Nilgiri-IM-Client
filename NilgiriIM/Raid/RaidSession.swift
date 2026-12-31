@@ -269,7 +269,8 @@ final class RaidSession: ObservableObject {
     }
 
     func setZoom(_ next: Double) {
-        updateActiveCamera { $0.zoom = RaidMath.clampZoom(next) }
+        let clamped = cameraMode == .firstPerson ? RaidMath.clampFirstPersonZoom(next) : RaidMath.clampZoom(next)
+        updateActiveCamera { $0.zoom = clamped }
     }
 
     func adjustOrbitYaw(by delta: Double) {
