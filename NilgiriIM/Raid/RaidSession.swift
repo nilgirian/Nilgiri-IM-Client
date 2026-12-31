@@ -251,7 +251,7 @@ final class RaidSession: ObservableObject {
     }
 
     /// Active-mode zoom. 3rd-person `1.0` is a ~31.11 ft radius (25 ft high at 45°).
-    /// 1st-person `1.0` is a 75° horizontal FOV.
+    /// 1st-person `1.0` is a ~113.82° horizontal FOV.
     var zoom: Double {
         get { activeCamera.zoom }
         set { setZoom(newValue) }
