@@ -303,4 +303,26 @@ final class RaidProtocolTests: XCTestCase {
         store.close(ifPresentationID: store.presentationID)
         XCTAssertFalse(store.presented)
     }
+
+    func testRoomDescriptionLabelPrefersExplicitKeywordAndStripsFallbackPunctuation() throws {
+        let withKeyword = RaidEntity(
+            id: "7002",
+            kind: .mob,
+            label: "A beastly fi\ndo is here,\nsniffing the\n streets.",
+            keyword: "fido",
+            x: 500, y: 0, z: 250, facing: 0, radius: 3, height: 5,
+            modelId: "npc_fido", animState: .idle, flags: []
+        )
+        XCTAssertEqual(withKeyword.targetKeyword, "fido")
+
+        let withoutKeyword = RaidEntity(
+            id: "7003",
+            kind: .mob,
+            label: "A beastly fi\ndo is here,\nsniffing the\n streets.",
+            keyword: nil,
+            x: 500, y: 0, z: 250, facing: 0, radius: 3, height: 5,
+            modelId: "npc_fido", animState: .idle, flags: []
+        )
+        XCTAssertEqual(withoutKeyword.targetKeyword, "streets")
+    }
 }
