@@ -13,6 +13,9 @@ struct RaidAnimationObservation {
     var animState: RaidAnimState
     var isDead: Bool
     var hp: Double?
+    /// When true on a newly spawned fallen entity (e.g. a corpse that just replaced a dying mob or player),
+    /// play a random Death clip from t = 0 instead of snapping to the end pose.
+    var playDeathFromStart: Bool = false
 }
 
 enum RaidLocomotion: Equatable {
@@ -77,14 +80,23 @@ final class RaidCharacterAnimator {
         variants[min(max(randomIndex(variants.count), 0), variants.count - 1)]
     }
 
-    /// Starts the character already dead (for example a corpse that replaced a mob).
+    /// Starts the character already dead (for example a pre-existing corpse on initial room load).
     func startDead(library: RaidCharacterLibrary) {
         dead = true
         oneShotActive = true
         let clip = pick(RaidClip.deathVariants)
         current = clip
         currentTime = library.clip(clip)?.duration ?? 0
+        previous = nil
+    }
+
+    /// Plays a random death clip from t = 0 without crossfading from idle (e.g. a corpse that just replaced a dying mob or player).
+    func startDeathFromBeginning() {
+        dead = true
         oneShotActive = true
+        current = pick(RaidClip.deathVariants)
+        currentTime = 0
+        currentRate = 1
         previous = nil
     }
 
@@ -108,8 +120,13 @@ final class RaidCharacterAnimator {
             if dead == false {
                 dead = true
                 if firstUpdate {
-                    // Spawned dead: hold the last frame instead of replaying the fall.
-                    startDead(library: library)
+                    if observation.playDeathFromStart {
+                        // Newly spawned corpse after initial load: play the fall and hold the end pose.
+                        startDeathFromBeginning()
+                    } else {
+                        // Pre-existing corpse on initial load: hold the last frame instead of replaying the fall.
+                        startDead(library: library)
+                    }
                 } else {
                     startOneShot(pick(RaidClip.deathVariants))
                 }

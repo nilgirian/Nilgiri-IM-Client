@@ -56,8 +56,10 @@ enum RaidMath {
     /// 1st-person looks straight ahead at the horizon.
     static let defaultFirstPersonYaw = 0.0
     static let defaultFirstPersonPitch = 0.0
-    /// Eye height used by the 1st-person camera, feet above the floor.
-    static let firstPersonEyeHeight = 5.2
+    /// Eye height as a fraction of the player model's standing height (~5.6 ft for the 6 ft Paladin).
+    static let firstPersonEyeHeightRatio = 0.93
+    /// Default eye height used by the 1st-person camera when no model height is known, feet above the floor.
+    static let firstPersonEyeHeight = playerHeight * firstPersonEyeHeightRatio
     /// ~8° behind-the-shoulder up to ~85° near top-down. Stay off the 90° pole.
     static let thirdPersonPitchMin = 0.14
     static let thirdPersonPitchMax = 1.48
@@ -674,6 +676,14 @@ enum RaidMath {
         ).y
     }
 
+    /// 1st-person eye height for the local player's actual standing model height, feet above the floor.
+    static func firstPersonEyeHeight(modelHeight: Double?) -> Double {
+        guard let modelHeight, modelHeight.isFinite, modelHeight > 0 else {
+            return firstPersonEyeHeight
+        }
+        return modelHeight * firstPersonEyeHeightRatio
+    }
+
     /// 1st-person look target. `pitch = 0` looks straight ahead at eye height.
     static func firstPersonLookTarget(
         playerX: Double,
@@ -681,13 +691,14 @@ enum RaidMath {
         playerFacing: Double,
         orbitYaw: Double,
         pitch: Double,
-        lookDistance: Double = 20
+        lookDistance: Double = 20,
+        eyeHeight: Double = firstPersonEyeHeight
     ) -> (x: Double, y: Double, z: Double) {
         let lookYaw = lockedCameraLookYaw(playerFacing: playerFacing, orbitYaw: orbitYaw)
         let clamped = clampOrbitPitch(pitch, firstPerson: true)
         return (
             playerX + cos(lookYaw) * lookDistance,
-            firstPersonEyeHeight + tan(clamped) * lookDistance,
+            eyeHeight + tan(clamped) * lookDistance,
             playerZ + sin(lookYaw) * lookDistance
         )
     }

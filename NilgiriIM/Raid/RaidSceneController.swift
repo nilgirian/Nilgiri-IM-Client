@@ -28,6 +28,9 @@ final class RaidSceneController: NSObject {
     private var characterHeights: [String: Float] = [:]
     private var lastPositions: [String: (x: Double, z: Double)] = [:]
     private var lastAnimationTime: [String: TimeInterval] = [:]
+    /// True once a non-empty world frame has been applied; newly appearing corpses after that play their fall animation.
+    private var hasAppliedInitialWorld = false
+    private var playDeathFromStartIds: Set<String> = []
     private var westWall: SCNNode?
     private var eastWall: SCNNode?
     private var southWall: SCNNode?
@@ -82,8 +85,12 @@ final class RaidSceneController: NSObject {
         var seen = Set<String>()
         for entity in world.entities {
             seen.insert(entity.id)
+            let isNew = entityNodes[entity.id] == nil
+            if isNew && hasAppliedInitialWorld && entity.isFallen {
+                playDeathFromStartIds.insert(entity.id)
+            }
             let node = entityNodes[entity.id] ?? makeNode(for: entity)
-            if entityNodes[entity.id] == nil {
+            if isNew {
                 entityNodes[entity.id] = node
                 worldRoot.addChildNode(node)
             }
@@ -100,6 +107,7 @@ final class RaidSceneController: NSObject {
             characterHeights[id] = nil
             lastPositions[id] = nil
             lastAnimationTime[id] = nil
+            playDeathFromStartIds.remove(id)
         }
 
         if let targeted = world.targetedId, let entity = world.entity(id: targeted) {
@@ -120,6 +128,7 @@ final class RaidSceneController: NSObject {
             aoeRing.isHidden = true
         }
 
+        hasAppliedInitialWorld = world.entities.isEmpty == false
         updateCamera(world: world)
         updateNameplateShadows()
     }
@@ -329,6 +338,8 @@ final class RaidSceneController: NSObject {
     }
 
     private func rebuildMap(length: Double, width: Double, heightCap: Double) {
+        hasAppliedInitialWorld = false
+        playDeathFromStartIds.removeAll()
         worldRoot.childNode(withName: "floor", recursively: false)?.removeFromParentNode()
         worldRoot.childNode(withName: "walls", recursively: false)?.removeFromParentNode()
         worldRoot.childNode(withName: "grid", recursively: false)?.removeFromParentNode()
@@ -870,6 +881,7 @@ final class RaidSceneController: NSObject {
         let moving = speed > 0.5 && entity.isFallen == false
 
         let fallen = entity.isFallen
+        let playDeathFromStart = playDeathFromStartIds.remove(entity.id) != nil
         let observation = RaidAnimationObservation(
             dt: dt,
             speed: speed,
@@ -877,7 +889,8 @@ final class RaidSceneController: NSObject {
             isMoving: moving,
             animState: entity.animState,
             isDead: fallen,
-            hp: entity.hp
+            hp: entity.hp,
+            playDeathFromStart: playDeathFromStart
         )
         character.animator.update(observation, library: .shared)
         if let pose = character.animator.pose(library: .shared) {
@@ -1253,13 +1266,15 @@ final class RaidSceneController: NSObject {
 
         if cameraMode == .firstPerson {
             cameraNode.camera?.fieldOfView = CGFloat(RaidMath.firstPersonHorizontalFOV(zoom: Double(zoom)))
-            let eye = Float(RaidMath.firstPersonEyeHeight)
+            let eyeHeight = RaidMath.firstPersonEyeHeight(modelHeight: characterHeights[player.id].map(Double.init))
+            let eye = Float(eyeHeight)
             let look = RaidMath.firstPersonLookTarget(
                 playerX: player.x,
                 playerZ: player.z,
                 playerFacing: player.facing,
                 orbitYaw: Double(orbitYaw),
-                pitch: Double(orbitPitch)
+                pitch: Double(orbitPitch),
+                eyeHeight: eyeHeight
             )
             cameraNode.simdTransform = RaidMath.makeLevelCameraTransform(
                 from: SIMD3<Float>(px, eye, pz),
