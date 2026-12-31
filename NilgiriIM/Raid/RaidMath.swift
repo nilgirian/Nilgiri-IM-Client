@@ -73,11 +73,15 @@ enum RaidMath {
     /// `3.0 + R * sin(π/4) = 25.0 ft` above the floor; horizontal distance is `22.0 ft`.
     static let defaultThirdPersonRadius = (25.0 - thirdPersonTargetY) / sin(Double.pi / 4)
     static let thirdPersonHemisphereRadius = defaultThirdPersonRadius
-    static let thirdPersonRadiusMin = 20.0
-    static let thirdPersonRadiusMax = 248.0
+    /// Closest 3rd-person view is 3× closer than the former 20 ft minimum.
+    static let thirdPersonRadiusMin = 20.0 / 3.0
+    /// The default view is also the farthest 3rd-person view.
+    static let thirdPersonRadiusMax = defaultThirdPersonRadius
+    static let thirdPersonCameraHeightMin = 1.0
     static let thirdPersonCameraHeightMax = 250.0
     static let defaultZoom = 1.0
-    static let minCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMax
+    /// 3rd-person radius = default radius / zoom. Zoom above 1 moves closer.
+    static let minCameraZoom = defaultZoom
     static let maxCameraZoom = thirdPersonHemisphereRadius / thirdPersonRadiusMin
     static let wallOcclusionMargin = 0.5
     static let occludingWallOpacity = 0.25
@@ -658,7 +662,18 @@ enum RaidMath {
     }
 
     static func clampZoom(_ zoom: Double) -> Double {
-        clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
+        guard zoom.isFinite else { return zoom == .infinity ? maxCameraZoom : defaultZoom }
+        return clamp(zoom, min: minCameraZoom, max: maxCameraZoom)
+    }
+
+    /// 1st-person pinch controls FOV independently of the 3rd-person orbit distance.
+    static func clampFirstPersonZoom(_ zoom: Double) -> Double {
+        guard zoom.isFinite else { return defaultZoom }
+        return clamp(
+            zoom,
+            min: defaultFirstPersonHorizontalFOV / firstPersonHorizontalFOVMax,
+            max: defaultFirstPersonHorizontalFOV / firstPersonHorizontalFOVMin
+        )
     }
 
     /// Hemisphere radius. Default `zoom = 1` yields `R ≈ 31.1127 ft`.
@@ -717,7 +732,7 @@ enum RaidMath {
         let radius = thirdPersonRadius(zoom: zoom)
         let elevation = clampOrbitPitch(elevation, firstPerson: false)
         let horizontal = radius * cos(elevation)
-        let y = Swift.min(thirdPersonTargetY + radius * sin(elevation), thirdPersonCameraHeightMax)
+        let y = clamp(thirdPersonTargetY + radius * sin(elevation), min: thirdPersonCameraHeightMin, max: thirdPersonCameraHeightMax)
         let yaw = lockedCameraPositionYaw(playerFacing: playerFacing, orbitYaw: orbitYaw)
         return (
             playerX + cos(yaw) * horizontal,
