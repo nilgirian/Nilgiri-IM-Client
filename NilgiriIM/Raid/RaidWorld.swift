@@ -362,7 +362,9 @@ struct RaidWorld: Equatable {
     static func lastWord(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "" }
-        return String(trimmed.split(whereSeparator: \.isWhitespace).last ?? "")
+        let last = String(trimmed.split(whereSeparator: \.isWhitespace).last ?? "")
+        let cleaned = last.trimmingCharacters(in: .punctuationCharacters)
+        return cleaned.isEmpty ? last : cleaned
     }
 }
 
