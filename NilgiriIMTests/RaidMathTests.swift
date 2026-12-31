@@ -622,19 +622,48 @@ final class RaidMathTests: XCTestCase {
     }
 
     func testWrapNameplateBreaksShortDescriptionsAtWordBoundaries() {
-        XCTAssertEqual(RaidMath.wrapNameplate("the beastly fido"), ["the beastly", "fido"])
-        XCTAssertEqual(RaidMath.wrapNameplate("  the queen spider  "), ["the queen", "spider"])
+        XCTAssertEqual(RaidMath.wrapNameplate("the beastly fido"), ["the beastly fido"])
+        XCTAssertEqual(RaidMath.wrapNameplate("  the queen spider  "), ["the queen spider"])
         XCTAssertEqual(RaidMath.wrapNameplate("fido"), ["fido"])
         XCTAssertEqual(RaidMath.wrapNameplate("Nilgirian"), ["Nilgirian"])
         XCTAssertEqual(RaidMath.wrapNameplate("abcdefghijkl"), ["abcdefghijkl"])
+        XCTAssertEqual(RaidMath.wrapNameplate("the beastly fido", maxLineLength: 12), ["the beastly", "fido"])
+        XCTAssertEqual(RaidMath.wrapNameplate("a marble fountain", maxLineLength: 12), ["a marble", "fountain"])
     }
 
-    func testWrapNameplateHardBreaksTokensLongerThanTwelve() {
+    func testWrapNameplateHardBreaksOnlyTokensLongerThanTheLine() {
         let long = "abcdefghijklmnopqrstuvwxy"
         XCTAssertEqual(long.count, 25)
         let lines = RaidMath.wrapNameplate(long)
-        XCTAssertEqual(lines.map(\.count), [12, 12, 1])
-        XCTAssertEqual(lines, ["abcdefghijkl", "mnopqrstuvwx", "y"])
+        XCTAssertEqual(lines.map(\.count), [22, 3])
+        XCTAssertEqual(lines.joined(), long)
+        let narrow = RaidMath.wrapNameplate(long, maxLineLength: 12)
+        XCTAssertEqual(narrow, ["abcdefghijkl", "mnopqrstuvwx", "y"])
+    }
+
+    func testWrapNameplateReflowsServerFixedWidthCoinLabel() {
+        // The MUD sends the coin's room description pre-wrapped every 12 characters.
+        let serverLabel = "One miserabl\ne gold coin \nis lying her\ne."
+        let lines = RaidMath.wrapNameplate(serverLabel)
+        XCTAssertEqual(lines, ["One miserable gold", "coin is lying here."])
+        XCTAssertEqual(lines.joined(separator: " "), "One miserable gold coin is lying here.")
+        for line in lines {
+            XCTAssertLessThanOrEqual(line.count, RaidMath.nameplateMaxLineLength)
+        }
+        // A server newline placed before a space must not double the space.
+        XCTAssertEqual(RaidMath.wrapNameplate("the beastly\n fido"), ["the beastly fido"])
+        XCTAssertEqual(RaidMath.undoFixedWidthWrap("the dungeon \nboss"), "the dungeon boss")
+    }
+
+    func testWrapNameplateKeepsExactLengthWordsAndTrailingPunctuation() {
+        let exact = String(repeating: "a", count: 22)
+        XCTAssertEqual(RaidMath.wrapNameplate(exact), [exact])
+        XCTAssertEqual(RaidMath.wrapNameplate(exact + " b"), [exact, "b"])
+        XCTAssertEqual(RaidMath.wrapNameplate("b " + exact), ["b", exact])
+        // "Stop, thief!" is 12 characters and fits exactly on a 12-character line.
+        XCTAssertEqual(RaidMath.wrapNameplate("Stop, thief! Run.", maxLineLength: 12), ["Stop, thief!", "Run."])
+        XCTAssertEqual(RaidMath.wrapNameplate("\"Hello,\" she said.", maxLineLength: 12), ["\"Hello,\" she", "said."])
+        XCTAssertEqual(RaidMath.wrapNameplate("a rusty sword lies here.", maxLineLength: 12), ["a rusty", "sword lies", "here."])
     }
 
     func testSandboxNameplatesUseShortDescriptionsAndKeywords() {
@@ -648,7 +677,7 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(spider?.keyword, "spider")
         XCTAssertEqual(spider?.targetKeyword, "spider")
         XCTAssertEqual(world.entity(id: "player-1")?.label, "Nilgirian")
-        XCTAssertEqual(RaidMath.wrapNameplate(fido?.label ?? ""), ["the beastly", "fido"])
+        XCTAssertEqual(RaidMath.wrapNameplate(fido?.label ?? ""), ["the beastly fido"])
         XCTAssertEqual(ActionShortcut.command(text: "hit", target: fido?.targetKeyword), "hit fido")
         XCTAssertEqual(ActionShortcut.command(text: "kick", target: spider?.targetKeyword), "kick spider")
 
@@ -661,7 +690,7 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(fountain?.keyword, "fountain")
         XCTAssertEqual(fountain?.targetKeyword, "fountain")
         XCTAssertEqual(RaidMath.wrapNameplate(coin?.label ?? ""), ["a gold coin"])
-        XCTAssertEqual(RaidMath.wrapNameplate(fountain?.label ?? ""), ["a marble", "fountain"])
+        XCTAssertEqual(RaidMath.wrapNameplate(fountain?.label ?? ""), ["a marble fountain"])
         XCTAssertEqual(ActionShortcut.command(text: "get", target: coin?.targetKeyword), "get coin")
         XCTAssertEqual(ActionShortcut.command(text: "drink", target: fountain?.targetKeyword), "drink fountain")
     }

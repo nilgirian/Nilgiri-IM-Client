@@ -993,12 +993,26 @@ enum RaidMath {
         return true
     }
 
+    /// Default maximum nameplate line length, in characters.
+    static let nameplateMaxLineLength = 22
+
+    /// Undo the MUD's fixed-width nameplate wrap (`RaidMessages.wrapEvery`, a newline
+    /// inserted after every 12th character, even mid-word). Those newlines are removed
+    /// outright, because they were inserted rather than replacing a space, so a split
+    /// word is rejoined and a newline placed before a space leaves that single space.
+    static func undoFixedWidthWrap(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+            .replacingOccurrences(of: "\r", with: "")
+    }
+
     /// Wrap a floating nameplate to `maxLineLength` characters.
-    /// Prefers word boundaries, then hard-breaks any leftover token after every
-    /// `maxLineLength`th character. Leading and trailing whitespace is trimmed.
-    static func wrapNameplate(_ text: String, maxLineLength: Int = 12) -> [String] {
+    /// Server-inserted fixed-width newlines are removed first, then lines break only at
+    /// word boundaries. A single word longer than `maxLineLength` is hard-broken.
+    /// Leading and trailing whitespace is trimmed.
+    static func wrapNameplate(_ text: String, maxLineLength: Int = RaidMath.nameplateMaxLineLength) -> [String] {
         let limit = Swift.max(maxLineLength, 1)
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = undoFixedWidthWrap(text).trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return [""]
         }
