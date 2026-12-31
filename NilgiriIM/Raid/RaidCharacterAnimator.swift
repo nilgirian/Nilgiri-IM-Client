@@ -51,6 +51,9 @@ final class RaidCharacterAnimator {
     }
 
     var isFading: Bool { previous != nil }
+    /// Clip the death lift should follow: the outgoing death clip while a fade is still leaving it.
+    var liftClip: RaidClip { current }
+    var liftTime: Double { currentTime }
 
     static func locomotion(for observation: RaidAnimationObservation) -> RaidLocomotion {
         guard observation.isMoving else { return .idle }

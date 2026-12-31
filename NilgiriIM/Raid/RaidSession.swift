@@ -536,7 +536,14 @@ final class RaidSession: ObservableObject {
         next.removeAll { ids.contains($0.id) == false }
         for entity in incoming {
             if let index = next.firstIndex(where: { $0.id == entity.id }) {
-                next[index] = entity
+                // Keep a known sex if a later update leaves it out.
+                if entity.sex == nil, let sex = next[index].sex {
+                    var kept = entity
+                    kept.sex = sex
+                    next[index] = kept
+                } else {
+                    next[index] = entity
+                }
             } else {
                 next.append(entity)
             }

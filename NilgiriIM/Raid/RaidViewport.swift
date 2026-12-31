@@ -34,6 +34,7 @@ struct RaidViewport: UIViewRepresentable {
         view.addGestureRecognizer(pinch)
 
         context.coordinator.view = view
+        context.coordinator.controller.playMode = session.mode
         context.coordinator.controller.apply(world: session.world)
         return view
     }
@@ -41,6 +42,7 @@ struct RaidViewport: UIViewRepresentable {
     func updateUIView(_ view: SCNView, context: Context) {
         context.coordinator.session = session
         context.coordinator.controller.cameraMode = session.cameraMode
+        context.coordinator.controller.playMode = session.mode
         context.coordinator.controller.orbitYaw = Float(session.orbitYaw)
         context.coordinator.controller.orbitPitch = Float(session.orbitPitch)
         context.coordinator.controller.zoom = Float(session.zoom)

@@ -52,6 +52,8 @@ struct RaidEntity: Equatable, Identifiable {
     var mv: Double?
     var maxMv: Double?
     var vnum: Int?
+    /// `male` | `female` | `neutral` from the raid server (Nilgiri-Raid PR #16). Players and player corpses only.
+    var sex: String? = nil
 
     var isPetrified: Bool { flags.contains(RaidFlag.petrified) }
     var isDead: Bool { flags.contains(RaidFlag.dead) }
@@ -70,7 +72,7 @@ struct RaidEntity: Equatable, Identifiable {
     }
     var isFallen: Bool { isDead || kind == .corpse }
     var isPlayerCorpse: Bool {
-        kind == .corpse && (id.hasPrefix("corpse-player") || modelId.contains("player"))
+        kind == .corpse && (id.hasPrefix("corpse-player") || modelId.contains("player") || sex != nil)
     }
     var movementLocked: Bool { isPetrified || isDead || isStunned }
     /// Hot-button / typed-command target word. Prefers `keyword`, then the last word of `label`.
