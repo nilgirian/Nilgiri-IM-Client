@@ -49,7 +49,7 @@ final class RaidBlueprintTests: XCTestCase {
         XCTAssertEqual(world.entity(id: "mob-3062")?.radius, 3)
         XCTAssertEqual(world.entity(id: "mob-3062")?.label, "the beastly fido")
         XCTAssertEqual(world.entity(id: "mob-3062")?.keyword, "fido")
-        XCTAssertEqual(world.entity(id: "mob-16004")?.label, "the giant spider")
+        XCTAssertEqual(world.entity(id: "mob-16004")?.label, "the queen spider")
         XCTAssertEqual(world.entity(id: "mob-16004")?.keyword, "spider")
         XCTAssertEqual(world.entity(id: "mob-16004")?.x, 994)
         XCTAssertEqual(world.entity(id: "mob-16004")?.z, 250)

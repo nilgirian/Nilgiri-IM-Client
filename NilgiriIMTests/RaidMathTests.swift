@@ -623,7 +623,7 @@ final class RaidMathTests: XCTestCase {
 
     func testWrapNameplateBreaksShortDescriptionsAtWordBoundaries() {
         XCTAssertEqual(RaidMath.wrapNameplate("the beastly fido"), ["the beastly", "fido"])
-        XCTAssertEqual(RaidMath.wrapNameplate("  the giant spider  "), ["the giant", "spider"])
+        XCTAssertEqual(RaidMath.wrapNameplate("  the queen spider  "), ["the queen", "spider"])
         XCTAssertEqual(RaidMath.wrapNameplate("fido"), ["fido"])
         XCTAssertEqual(RaidMath.wrapNameplate("Nilgirian"), ["Nilgirian"])
         XCTAssertEqual(RaidMath.wrapNameplate("abcdefghijkl"), ["abcdefghijkl"])
@@ -644,7 +644,7 @@ final class RaidMathTests: XCTestCase {
         XCTAssertEqual(fido?.label, "the beastly fido")
         XCTAssertEqual(fido?.keyword, "fido")
         XCTAssertEqual(fido?.targetKeyword, "fido")
-        XCTAssertEqual(spider?.label, "the giant spider")
+        XCTAssertEqual(spider?.label, "the queen spider")
         XCTAssertEqual(spider?.keyword, "spider")
         XCTAssertEqual(spider?.targetKeyword, "spider")
         XCTAssertEqual(world.entity(id: "player-1")?.label, "Nilgirian")

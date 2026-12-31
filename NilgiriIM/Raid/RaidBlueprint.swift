@@ -242,7 +242,7 @@ enum RaidCatalog {
             )
         case 16004:
             return MobInfo(
-                label: "the giant spider",
+                label: "the queen spider",
                 keyword: "spider",
                 radius: 6,
                 height: 10,
