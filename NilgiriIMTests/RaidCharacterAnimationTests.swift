@@ -97,18 +97,81 @@ final class RaidCharacterAnimationTests: XCTestCase {
     func testMaterialsAreNonMetalAndLit() throws {
         let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
         for model in RaidCharacterModel.allCases {
-            guard let instance = library.makeInstance(model) else { continue }
-            var count = 0
+            let instance = try XCTUnwrap(library.makeInstance(model), "missing model \(model.rawValue)")
+            let summary = RaidCharacterModels.inspectMaterialTextures(in: instance.root)
+            XCTAssertGreaterThan(summary.totalMaterials, 0, model.rawValue)
+            XCTAssertEqual(summary.diffuseBound, summary.totalMaterials, "diffuse missing on \(model.rawValue)")
+            XCTAssertEqual(summary.normalBound, summary.totalMaterials, "normal missing on \(model.rawValue)")
             instance.root.enumerateHierarchy { node, _ in
                 for material in node.geometry?.materials ?? [] {
-                    count += 1
                     XCTAssertEqual((material.metalness.contents as? NSNumber)?.doubleValue ?? -1, 0, model.rawValue)
+                    XCTAssertNotNil(material.diffuse.contents, model.rawValue)
                     XCTAssertNotNil(material.emission.contents, model.rawValue)
-                    XCTAssertGreaterThan(material.emission.intensity, 0, model.rawValue)
+                    XCTAssertEqual(material.emission.intensity, RaidCharacterModels.emissionBoost, accuracy: 1e-4, model.rawValue)
+                    XCTAssertNil(material.shaderModifiers, model.rawValue)
                 }
             }
-            XCTAssertGreaterThan(count, 0, model.rawValue)
         }
+    }
+
+    func testSandboxHeightReference() throws {
+        XCTAssertTrue(RaidSceneController.SHOW_SANDBOX_HEIGHT_REFERENCE)
+        let controller = RaidSceneController()
+        controller.playMode = .sandbox
+
+        let player = RaidEntity(
+            id: "p1", kind: .player, label: "Hero", keyword: nil,
+            x: 10, y: 0, z: 20, facing: 0, radius: 2, height: 6,
+            modelId: "player_human", animState: .idle, flags: []
+        )
+        let mob = RaidEntity(
+            id: "m1", kind: .mob, label: "Guard", keyword: "guard",
+            x: 20, y: 0, z: 20, facing: 0, radius: 2.5, height: 5,
+            modelId: "npc_guard", animState: .idle, flags: []
+        )
+        let deadMob = RaidEntity(
+            id: "m2", kind: .mob, label: "Fallen", keyword: "fallen",
+            x: 30, y: 0, z: 20, facing: 0, radius: 2, height: 5,
+            modelId: "npc_guard", animState: .death, flags: [RaidFlag.dead]
+        )
+        let world = RaidWorld(
+            raidId: "r1", roomId: 1202, selfId: "p1", initiatorId: "p1",
+            map: RaidMapInfo(length: 100, width: 100, heightCap: 50, mapId: nil),
+            startX: 10, startZ: 20, roomNorthHeading: 0, tickHz: 20, tick: 1,
+            entities: [player, mob, deadMob], targetedId: nil, aoeVisual: nil
+        )
+        controller.apply(world: world)
+
+        let pNode = try XCTUnwrap(controller.scene.rootNode.childNode(withName: "entity:p1", recursively: true))
+        let pRef = try XCTUnwrap(pNode.childNode(withName: "heightRef", recursively: false))
+        XCTAssertFalse(pRef.isHidden)
+        XCTAssertTrue(pRef.geometry is SCNCylinder)
+        XCTAssertEqual(pRef.position.y, 3.0, accuracy: 1e-4)
+        XCTAssertEqual(pRef.position.z, 3.75, accuracy: 1e-4)
+
+        let mNode = try XCTUnwrap(controller.scene.rootNode.childNode(withName: "entity:m1", recursively: true))
+        let mRef = try XCTUnwrap(mNode.childNode(withName: "heightRef", recursively: false))
+        XCTAssertFalse(mRef.isHidden)
+        XCTAssertTrue(mRef.geometry is SCNCone)
+        XCTAssertEqual(mRef.position.y, 2.5, accuracy: 1e-4)
+        XCTAssertEqual(mRef.position.z, 4.25, accuracy: 1e-4)
+
+        let deadNode = try XCTUnwrap(controller.scene.rootNode.childNode(withName: "entity:m2", recursively: true))
+        let deadRef = deadNode.childNode(withName: "heightRef", recursively: false)
+        XCTAssertTrue(deadRef == nil || deadRef?.isHidden == true)
+
+        // First person hides self height reference.
+        controller.cameraMode = .firstPerson
+        controller.apply(world: world)
+        XCTAssertTrue(pRef.isHidden)
+        XCTAssertFalse(mRef.isHidden)
+
+        // Live mode hides all height references.
+        controller.cameraMode = .thirdPerson
+        controller.playMode = .live
+        controller.apply(world: world)
+        XCTAssertTrue(pRef.isHidden)
+        XCTAssertTrue(mRef.isHidden)
     }
 
     func testBundledAssetsLoad() throws {

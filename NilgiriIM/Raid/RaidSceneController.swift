@@ -11,6 +11,7 @@ final class RaidSceneController: NSObject {
     private let worldRoot = SCNNode()
     private var entityNodes: [String: SCNNode] = [:]
     private var bodyKeys: [String: String] = [:]
+    private var heightRefKeys: [String: String] = [:]
     private let targetRing = SCNNode()
     private let aoeRing = SCNNode()
     private let entranceMarker = SCNNode()
@@ -42,6 +43,9 @@ final class RaidSceneController: NSObject {
     private static let labelLineWorldHeight: CGFloat = 4.4
     /// Gap between the top of the body and the bottom of the 2× label plane.
     private static let labelClearance: Float = 0.5
+    /// Temporary sandbox-only toggle: draw the old cylinder/cone beside each upright character to compare heights.
+    static let SHOW_SANDBOX_HEIGHT_REFERENCE = true
+    private static let sandboxHeightRefGap: Float = 1.75
 
     var cameraMode: RaidCameraMode = .thirdPerson
     /// Offset from `player.facing`. `0` sits the camera directly behind the player.
@@ -85,6 +89,7 @@ final class RaidSceneController: NSObject {
             node.removeFromParentNode()
             entityNodes[id] = nil
             bodyKeys[id] = nil
+            heightRefKeys[id] = nil
             appliedLabelKeys[id] = nil
             characters[id] = nil
             characterHeights[id] = nil
@@ -116,6 +121,9 @@ final class RaidSceneController: NSObject {
     func entityId(from hit: SCNHitTestResult) -> String? {
         var node: SCNNode? = hit.node
         while let current = node {
+            if current.name == "heightRef" {
+                return nil
+            }
             if let name = current.name, name.hasPrefix("entity:") {
                 return String(name.dropFirst("entity:".count))
             }
@@ -721,16 +729,59 @@ final class RaidSceneController: NSObject {
             }
             label.position = SCNVector3(0, labelY, 0)
         }
-        if entity.kind == .player, cameraMode == .firstPerson, entity.id == selfId {
+        let hideSelf = entity.kind == .player && cameraMode == .firstPerson && entity.id == selfId
+        if hideSelf {
             node.childNode(withName: "body", recursively: false)?.isHidden = true
             node.childNode(withName: "label", recursively: false)?.isHidden = true
+            node.childNode(withName: "wedge", recursively: false)?.isHidden = true
         } else {
             node.childNode(withName: "body", recursively: false)?.isHidden = false
             node.childNode(withName: "label", recursively: false)?.isHidden = false
         }
-        if entity.kind == .player, cameraMode == .firstPerson, entity.id == selfId {
-            node.childNode(withName: "wedge", recursively: false)?.isHidden = true
+        updateHeightReference(node: node, entity: entity, hideSelf: hideSelf)
+    }
+
+    /// Sandbox-only neutral gray cylinder (player) or cone (mob) beside each upright character for height comparison.
+    private func updateHeightReference(node: SCNNode, entity: RaidEntity, hideSelf: Bool) {
+        let show = Self.SHOW_SANDBOX_HEIGHT_REFERENCE
+            && playMode == .sandbox
+            && characters[entity.id] != nil
+            && entity.isFallen == false
+            && (entity.kind == .player || entity.kind == .mob)
+            && hideSelf == false
+        guard show else {
+            node.childNode(withName: "heightRef", recursively: false)?.isHidden = true
+            return
         }
+        let refNode: SCNNode
+        if let existing = node.childNode(withName: "heightRef", recursively: false) {
+            refNode = existing
+        } else {
+            refNode = SCNNode()
+            refNode.name = "heightRef"
+            node.addChildNode(refNode)
+        }
+        let shape = entity.kind == .player ? "cylinder" : "cone"
+        let key = "\(shape):\(entity.radius):\(entity.height)"
+        if heightRefKeys[entity.id] != key || refNode.geometry == nil {
+            heightRefKeys[entity.id] = key
+            let geometry: SCNGeometry
+            if entity.kind == .player {
+                geometry = SCNCylinder(radius: CGFloat(entity.radius), height: CGFloat(entity.height))
+            } else {
+                geometry = SCNCone(topRadius: 0, bottomRadius: CGFloat(entity.radius), height: CGFloat(entity.height))
+            }
+            let material = SCNMaterial()
+            material.lightingModel = .physicallyBased
+            material.diffuse.contents = UIColor(white: 0.55, alpha: 1)
+            material.roughness.contents = NSNumber(value: 0.85)
+            material.metalness.contents = NSNumber(value: 0)
+            geometry.materials = [material]
+            refNode.geometry = geometry
+        }
+        refNode.position = SCNVector3(0, Float(entity.height / 2), Float(entity.radius) + Self.sandboxHeightRefGap)
+        refNode.eulerAngles = SCNVector3Zero
+        refNode.isHidden = false
     }
 
     // MARK: - Mixamo characters

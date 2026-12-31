@@ -266,7 +266,7 @@ final class RaidCharacterLibrary {
         for child in scene.rootNode.childNodes {
             container.addChildNode(child)
         }
-        RaidCharacterModels.brighten(container)
+        RaidCharacterModels.brighten(container, model: model)
         return RaidCharacterInstance(
             model: model,
             root: container,
@@ -393,8 +393,40 @@ enum RaidCharacterModels {
     /// Model-space lowest point (meters) of each generic NPC death clip's final frame.
     static let genericDeathEndY: [RaidClip: Float] = [.death: -0.440, .death02: -0.460, .death03: -0.478]
 
-    /// Extra emission from the diffuse texture so dark textures stay readable under the raid lights.
-    static let emissionBoost: CGFloat = 1.8
+    /// Conservative diffuse-based ambient fill so dark textures stay readable under the raid lights
+    /// without glowing or washing out directional shading.
+    static let emissionBoost: CGFloat = 0.35
+
+    private static let logLock = NSLock()
+    private static var loggedTextureModels: Set<RaidCharacterModel> = []
+
+    struct MaterialTextureSummary {
+        var totalMaterials: Int = 0
+        var diffuseBound: Int = 0
+        var normalBound: Int = 0
+        var specularBound: Int = 0
+    }
+
+    /// Inspects whether USDZ textures (diffuse/normal/specular) reached the loaded SCNMaterials.
+    static func inspectMaterialTextures(in root: SCNNode) -> MaterialTextureSummary {
+        var summary = MaterialTextureSummary()
+        root.enumerateHierarchy { node, _ in
+            guard let geometry = node.geometry else { return }
+            for material in geometry.materials {
+                summary.totalMaterials += 1
+                if material.diffuse.contents != nil { summary.diffuseBound += 1 }
+                if material.normal.contents != nil { summary.normalBound += 1 }
+                if let spec = material.specular.contents {
+                    if let num = spec as? NSNumber {
+                        if num.doubleValue != 0 { summary.specularBound += 1 }
+                    } else {
+                        summary.specularBound += 1
+                    }
+                }
+            }
+        }
+        return summary
+    }
 
     static func scale(multiplier: Float = 1) -> Float { unitsPerMeter * multiplier }
 
@@ -441,10 +473,22 @@ enum RaidCharacterModels {
         return full * t * t * (3 - 2 * t)
     }
 
-    /// Material-level fix: the USD files author metalness 0.5 on the Paladin and generic NPC, which
-    /// SceneKit renders as dark metal without an environment map. Treat them as non-metal, and add
-    /// part of the diffuse texture as emission so every model stays clearly lit. Raid lights unchanged.
-    static func brighten(_ root: SCNNode) {
+    /// Material-level fix: SceneKit binds the USDZ diffuse and normal textures, but the Paladin and
+    /// generic NPC author metalness 0.5 which renders dark under physicallyBased lighting without an
+    /// environment map. Treat them as non-metal, drop the aggressive gamma modifier, and apply a
+    /// conservative diffuse emission fill so dark armor stays readable.
+    static func brighten(_ root: SCNNode, model: RaidCharacterModel? = nil) {
+        if let model {
+            let shouldLog: Bool = {
+                logLock.lock()
+                defer { logLock.unlock() }
+                return loggedTextureModels.insert(model).inserted
+            }()
+            if shouldLog {
+                let s = inspectMaterialTextures(in: root)
+                print("[RaidCharacter] \(model.rawValue): materials=\(s.totalMaterials) diffuse=\(s.diffuseBound)/\(s.totalMaterials) normal=\(s.normalBound)/\(s.totalMaterials) specular=\(s.specularBound)/\(s.totalMaterials)")
+            }
+        }
         root.enumerateHierarchy { node, _ in
             guard let geometry = node.geometry else { return }
             for material in geometry.materials {
@@ -454,8 +498,7 @@ enum RaidCharacterModels {
                     material.emission.contents = material.diffuse.contents
                     material.emission.intensity = emissionBoost
                 }
-                // The Paladin diffuse texture is authored very dark; lift shadows without blowing out highlights.
-                material.shaderModifiers = [.fragment: "_output.color.rgb = pow(max(_output.color.rgb, vec3(0.0)), vec3(0.62));"]
+                material.shaderModifiers = nil
             }
         }
     }
