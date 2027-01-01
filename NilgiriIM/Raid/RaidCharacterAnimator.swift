@@ -528,11 +528,13 @@ final class RaidEntityMotionSmoother {
 /// as the server, and reconciles gently against authoritative server ticks without stalling
 /// across network jitter or rubberbanding on stop.
 final class RaidLocalMovePredictor {
-    /// Stop-position tolerance (ft): within this distance of the settled server position,
-    /// keep the local stop point instead of pulling the character backward.
-    static let stopSnapTolerance: Double = 2.0
-    /// Grace window (s) after releasing movement while the server receives the stop and catches up.
-    static let stopGraceDuration: TimeInterval = 0.40
+    /// Stop-position tolerance (ft): while stopped, a server position within this distance of the
+    /// local stop point never moves the character. Covers the normal prediction lead
+    /// (walk speed x RTT plus up to one server tick) and the 6 ft moving lead cap.
+    static let stopSnapTolerance: Double = 6.0
+    /// Beyond the tolerance, a settled divergence must persist this many distinct server ticks
+    /// before the stopped player is eased toward the server.
+    static let stopDivergenceTicks: Int = 5
     /// Consecutive distinct server ticks with zero server movement required before treating the server as blocked.
     static let blockedTickThreshold: Int = 10
 
@@ -545,8 +547,9 @@ final class RaidLocalMovePredictor {
     private var lastServerIngestAt: TimeInterval = 0
     private var lastServerTick: Int?
     private var unchangedServerTicks: Int = 0
-    private var stoppedMovingAt: TimeInterval = 0
     private var wasMoving = false
+    /// Distinct server ticks in a row, while stopped, where the server position was farther than the tolerance.
+    private var stoppedDivergentTicks = 0
     private(set) var currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
 
     func reset() {
@@ -556,7 +559,7 @@ final class RaidLocalMovePredictor {
         lastServerIngestAt = 0
         lastServerTick = nil
         unchangedServerTicks = 0
-        stoppedMovingAt = 0
+        stoppedDivergentTicks = 0
         currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
     }
 
@@ -582,6 +585,13 @@ final class RaidLocalMovePredictor {
         let moved = hypot(serverX - self.serverX, serverZ - self.serverZ)
         lastServerTick = tick
         lastServerIngestAt = now
+        if !wasMoving {
+            if hypot(serverX - x, serverZ - z) > Self.stopSnapTolerance {
+                stoppedDivergentTicks += 1
+            } else {
+                stoppedDivergentTicks = 0
+            }
+        }
         if moved > 1e-4 {
             lastServerMoveAt = now
             unchangedServerTicks = 0
@@ -628,6 +638,7 @@ final class RaidLocalMovePredictor {
         if mag > 0.05 {
             if !wasMoving {
                 unchangedServerTicks = 0
+                stoppedDivergentTicks = 0
             }
             wasMoving = true
             let stepX = moveX * RaidMath.walkSpeed * clampedDt
@@ -698,13 +709,18 @@ final class RaidLocalMovePredictor {
 
         if wasMoving {
             wasMoving = false
-            stoppedMovingAt = now
+            // Judge divergence only from server ticks that arrive after the stop.
+            stoppedDivergentTicks = 0
         }
         let distToServer = hypot(serverX - x, serverZ - z)
-        // Hold the local stop position while our stop message is in flight, and keep it when
-        // the settled server position is within tolerance so stopping never snaps backward.
-        let inStopGrace = (now - stoppedMovingAt) < Self.stopGraceDuration && distToServer < 6.0
-        if !inStopGrace && distToServer > Self.stopSnapTolerance && clampedDt > 0 {
+        // Once stopped, hold the local stop position indefinitely while the server settles within
+        // tolerance, so stopping never slides the character back. Only a divergence beyond the
+        // tolerance that persists across several server ticks (and is not a teleport, which snaps
+        // in ingestServer) eases the player toward the server, and only down to the tolerance edge.
+        if distToServer > Self.stopSnapTolerance,
+           stoppedDivergentTicks >= Self.stopDivergenceTicks,
+           unchangedServerTicks >= 2,
+           clampedDt > 0 {
             let excess = distToServer - Self.stopSnapTolerance
             let alpha = 1.0 - exp(-clampedDt / 0.35)
             let pull = excess * alpha

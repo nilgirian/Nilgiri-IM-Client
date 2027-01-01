@@ -44,8 +44,8 @@ final class RaidWebSocketClient: NSObject, URLSessionWebSocketDelegate {
         }
     }
 
-    func sendMove(dx: Double, dz: Double, facing: Double?) {
-        send(RaidMoveMessage(dx: dx, dz: dz, facing: facing))
+    func sendMove(dx: Double, dz: Double, facing: Double?, x: Double? = nil, z: Double? = nil) {
+        send(RaidMoveMessage(dx: dx, dz: dz, facing: facing, x: x, z: z))
     }
 
     func sendTarget(_ entityId: String) {

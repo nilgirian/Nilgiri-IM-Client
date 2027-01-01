@@ -220,6 +220,9 @@ struct RaidMoveMessage: Codable, Equatable {
     var dx: Double
     var dz: Double
     var facing: Double?
+    /// Optional client stop position, sent only with a stop (dx = dz = 0). Omitted when nil.
+    var x: Double? = nil
+    var z: Double? = nil
 }
 
 struct RaidTargetMessage: Codable, Equatable {

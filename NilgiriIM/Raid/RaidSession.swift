@@ -140,6 +140,8 @@ final class RaidSession: ObservableObject {
     private var lastSentFacing: Double?
     var onDismiss: (() -> Void)?
     var onLiveFrame: (() -> Void)?
+    /// Predicted local-player position, attached to the stop move so the server can settle where the client stopped.
+    var localStopPositionProvider: (() -> (x: Double, z: Double)?)?
     private var liveRaidId: String?
     private var autoReturnOnEnd = false
     private var returnTask: Task<Void, Never>?
@@ -841,7 +843,8 @@ final class RaidSession: ObservableObject {
         let facingChanged = lastSentFacing.map { abs(RaidMath.wrapAngle(facing - $0)) > 0.01 } ?? true
         let elapsed = now - lastMoveSentAt
         if moveChanged || (facingChanged && elapsed >= 0.033) || (moving && elapsed >= 0.20) {
-            socket?.sendMove(dx: moveX, dz: moveZ, facing: facing)
+            let stop = !moving && wasMoving ? localStopPositionProvider?() : nil
+            socket?.sendMove(dx: moveX, dz: moveZ, facing: facing, x: stop?.x, z: stop?.z)
             lastSentMove = (moveX, moveZ)
             lastSentFacing = facing
             lastMoveSentAt = now

@@ -997,10 +997,77 @@ final class RaidCharacterAnimationTests: XCTestCase {
             XCTAssertEqual(motion.x, stopX, accuracy: 1e-6, "Must not snap backward within stop tolerance at frame \(frame)")
         }
 
-        // If server is far away (> 2.0 ft, e.g. 5.0 ft behind), converge gently without instant snap.
+        // Server 5 ft behind is still within the 6 ft stop tolerance: hold the stop point.
         predictor.ingestServer(x: stopX - 5.0, z: player.z, movementLocked: false, now: now + 1.1, tick: 3)
-        let firstPull = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now + 1.1 + dt)
-        XCTAssertLessThan(firstPull.x, stopX)
-        XCTAssertGreaterThan(firstPull.x, stopX - 0.5, "Large divergence must pull gently, not snap")
+        let held = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now + 1.1 + dt)
+        XCTAssertEqual(held.x, stopX, accuracy: 1e-6)
+
+        // Real divergence (9 ft behind) that persists across settled server ticks eases gently, never snaps.
+        var tick = 4
+        var t = now + 1.2
+        predictor.ingestServer(x: stopX - 9.0, z: player.z, movementLocked: false, now: t, tick: tick)
+        var firstPull: RaidSmoothedMotion?
+        for i in 0..<40 {
+            t += dt
+            if i % 3 == 0 {
+                tick += 1
+                predictor.ingestServer(x: stopX - 9.0, z: player.z, movementLocked: false, now: t, tick: tick)
+            }
+            let m = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: t)
+            if firstPull == nil && m.x < stopX - 1e-9 { firstPull = m }
+            XCTAssertGreaterThanOrEqual(m.x, stopX - 3.0 - 1e-6, "Correction stops at the tolerance edge")
+        }
+        XCTAssertNotNil(firstPull)
+        XCTAssertGreaterThan(firstPull!.x, stopX - 0.5, "Large divergence must pull gently, not snap")
+    }
+
+    func testStopWithServerLagUpToThreeFeetNeverSlidesBackOverOneSecondOfTicks() {
+        let world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        let dt = 1.0 / 60.0
+        let tickDt = 1.0 / 25.0
+        for lag in [1.5, 2.0, 2.5, 3.0, 4.5] {
+            for strafe in [false, true] {
+                let predictor = RaidLocalMovePredictor()
+                predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0, tick: 1)
+                var now = 0.0
+                var tick = 1
+                var nextTick = tickDt
+                let mx = strafe ? 0.0 : 1.0
+                let mz = strafe ? 1.0 : 0.0
+                // Walk (or strafe right) for 1 s; server ticks trail the prediction by the lag.
+                while now < 1.0 {
+                    now += dt
+                    if now >= nextTick {
+                        tick += 1
+                        let sx = strafe ? player.x : predictor.x - lag
+                        let sz = strafe ? predictor.z - lag : player.z
+                        predictor.ingestServer(x: sx, z: sz, movementLocked: false, now: now, tick: tick)
+                        nextTick += tickDt
+                    }
+                    _ = predictor.step(dt: dt, moveX: mx, moveZ: mz, facing: 0, movementLocked: false, world: world, now: now)
+                }
+                _ = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now + dt)
+                now += dt
+                let stopX = predictor.x
+                let stopZ = predictor.z
+                // Server settles lag ft behind the stop point and stays there for 1 s of ticks.
+                let settledX = strafe ? stopX : stopX - lag
+                let settledZ = strafe ? stopZ - lag : stopZ
+                let end = now + 1.0
+                while now < end {
+                    now += dt
+                    if now >= nextTick {
+                        tick += 1
+                        predictor.ingestServer(x: settledX, z: settledZ, movementLocked: false, now: now, tick: tick)
+                        nextTick += tickDt
+                    }
+                    let m = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now)
+                    XCTAssertEqual(m.x, stopX, accuracy: 1e-6, "Stop moved x (lag \(lag), strafe \(strafe))")
+                    XCTAssertEqual(m.z, stopZ, accuracy: 1e-6, "Stop moved z (lag \(lag), strafe \(strafe))")
+                    XCTAssertFalse(m.isMoving)
+                }
+            }
+        }
     }
 }
