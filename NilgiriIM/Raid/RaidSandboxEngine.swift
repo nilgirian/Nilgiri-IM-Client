@@ -765,7 +765,7 @@ final class RaidSandboxEngine {
                 world.replace(nextMob)
                 continue
             }
-            let step = RaidMath.mobWalkSpeed * dt
+            let step = world.mobWalkSpeed * dt
             let ux = (player.x - mob.x) / max(dist, 1e-6)
             let uz = (player.z - mob.z) / max(dist, 1e-6)
             let moved = resolveMovement(

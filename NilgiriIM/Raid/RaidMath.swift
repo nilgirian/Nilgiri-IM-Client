@@ -36,7 +36,13 @@ enum RaidMath {
         let hz = tickHz.isFinite && tickHz > 0 ? tickHz : defaultTickHz
         return speed * (0.17 + 2.0 / hz)
     }
-    static let mobWalkSpeed = 14.0
+    /// Default mob chase speed (ft/s), matching the raid service.
+    static let mobWalkSpeed = 10.0
+    /// Mob speed advertised by the server in raid_init, or the default for older servers or invalid values.
+    static func resolvedMobWalkSpeed(_ advertised: Double?) -> Double {
+        guard let advertised, advertised.isFinite, advertised > 0 else { return mobWalkSpeed }
+        return advertised
+    }
     /// Neo-Nilgiri `FightEvent.PULSE`: one fight round is `1,753 ms`.
     static let fightRoundInterval: TimeInterval = 1.753
     /// Character actions (drink, loot, pickup, cast, commands) share the fight-round cadence.

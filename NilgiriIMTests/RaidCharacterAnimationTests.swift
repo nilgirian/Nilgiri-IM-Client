@@ -1154,4 +1154,35 @@ final class RaidCharacterAnimationTests: XCTestCase {
             }
         }
     }
+
+    @MainActor
+    func testMobWalkSpeedComesFromRaidInitAndFallsBackToTen() throws {
+        let session = RaidSession(playerName: "Nilgirian", logStore: RaidLogStore())
+        defer { session.shutdown() }
+        let cases: [(String, Double)] = [
+            ("", 10.0),
+            ("\"mob_walk_speed_ft_s\": 10.0,", 10.0),
+            ("\"mob_walk_speed_ft_s\": 8.0,", 8.0),
+            ("\"mob_walk_speed_ft_s\": 0,", 10.0),
+            ("\"mob_walk_speed_ft_s\": -2,", 10.0),
+        ]
+        for (field, expected) in cases {
+            let json = """
+            {"type":"raid_init","raid_id":"raid-mob-speed","room_id":1202,"self_id":"player-1","initiator_id":"player-1",
+             "map":{"length":1000,"width":500,"height_cap":50},"start":{"x":100,"z":250},"tick_hz":25, FIELD
+             "entities":[
+               {"id":"player-1","kind":"player","label":"Nilgirian","x":100,"y":0,"z":250,"facing":0,"radius":2,"height":6,"model_id":"player_human","anim_state":"idle","flags":[],"hp":100,"max_hp":100}
+             ]}
+            """.replacingOccurrences(of: "FIELD", with: field)
+            session.receiveInboundForTesting(try RaidWire.decodeInbound(json))
+            XCTAssertEqual(session.world.mobWalkSpeed, expected, accuracy: 1e-9, field)
+            XCTAssertEqual(session.world.walkSpeed, 12.0, accuracy: 1e-9)
+        }
+        XCTAssertEqual(RaidMath.mobWalkSpeed, 10.0, accuracy: 1e-9)
+        // Generic NPC walk clip natural speed is 4.2 ft/s: 10 ft/s plays at about 2.38x, under the 3x cap.
+        let rate = RaidGait.playbackRate(groundSpeed: 10, naturalSpeed: RaidGait.genericWalk)
+        XCTAssertEqual(rate, 10.0 / 4.2, accuracy: 1e-9)
+        XCTAssertLessThan(rate, RaidGait.maxRate)
+        XCTAssertEqual(RaidGait.playbackRate(groundSpeed: 14, naturalSpeed: RaidGait.genericWalk), RaidGait.maxRate, accuracy: 1e-9)
+    }
 }

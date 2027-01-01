@@ -136,6 +136,8 @@ struct RaidWorld: Equatable {
     var castSerial: [String: Int] = [:]
     /// Authoritative player movement speed (ft/s), for both walking and strafing.
     var walkSpeed: Double = RaidMath.walkSpeed
+    /// Authoritative mob movement speed (ft/s), used for the mob animation fallback.
+    var mobWalkSpeed: Double = RaidMath.mobWalkSpeed
 
     var predictionTolerance: Double { RaidMath.predictionTolerance(speed: walkSpeed, tickHz: tickHz) }
 
