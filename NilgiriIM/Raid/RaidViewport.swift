@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 
 /// SceneKit viewport with tap-to-target, two-finger camera pan, and pinch zoom.
+/// On a Mac, trackpad scroll also orbits and trackpad pinch zooms through the same paths.
 struct RaidViewport: UIViewRepresentable {
     @ObservedObject var session: RaidSession
 
@@ -32,6 +33,17 @@ struct RaidViewport: UIViewRepresentable {
 
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinched(_:)))
         view.addGestureRecognizer(pinch)
+
+        // Mac only: trackpad two-finger scroll (and mouse wheel) orbits the camera.
+        // Scroll gestures carry no touches, so the touch pan above never sees them.
+        // Touch drags that reach this recognizer are ignored in the handler.
+        if RaidMacControls.isRunningOnMac {
+            let scroll = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.scrollPanned(_:)))
+            scroll.allowedScrollTypesMask = .all
+            // Never claim finger or pointer drags; only scroll events.
+            scroll.allowedTouchTypes = []
+            view.addGestureRecognizer(scroll)
+        }
 
         context.coordinator.view = view
         context.coordinator.controller.playMode = session.mode
@@ -72,6 +84,7 @@ struct RaidViewport: UIViewRepresentable {
         weak var view: SCNView?
         private var lastPan = CGPoint.zero
         private var pinchStart: Double = 1
+        private var lastScrollPan = CGPoint.zero
 
         init(session: RaidSession) {
             self.session = session
@@ -102,6 +115,25 @@ struct RaidViewport: UIViewRepresentable {
             let dx = Float(translation.x - lastPan.x)
             let dy = Float(translation.y - lastPan.y)
             lastPan = translation
+            session.adjustOrbitYaw(by: Double(-dx * 0.005))
+            session.adjustOrbitPitch(by: Double(dy * 0.004))
+            controller.orbitYaw = Float(session.orbitYaw)
+            controller.orbitPitch = Float(session.orbitPitch)
+            controller.apply(world: session.world)
+        }
+
+        /// Mac trackpad scroll: same orbit mapping as the two-finger touch pan.
+        @MainActor
+        @objc func scrollPanned(_ gesture: UIPanGestureRecognizer) {
+            guard gesture.numberOfTouches == 0 else { return }
+            let translation = gesture.translation(in: view)
+            if gesture.state == .began {
+                lastScrollPan = .zero
+            }
+            let dx = Float(translation.x - lastScrollPan.x)
+            let dy = Float(translation.y - lastScrollPan.y)
+            lastScrollPan = translation
+            guard gesture.state == .began || gesture.state == .changed else { return }
             session.adjustOrbitYaw(by: Double(-dx * 0.005))
             session.adjustOrbitPitch(by: Double(dy * 0.004))
             controller.orbitYaw = Float(session.orbitYaw)
