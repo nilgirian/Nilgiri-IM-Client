@@ -153,7 +153,7 @@ final class RaidSceneController: NSObject {
                     now: now,
                     tickInterval: tickInterval,
                     interpolate: interpolate,
-                    referenceSpeed: world.walkSpeed
+                    referenceSpeed: entity.kind == .mob ? world.mobWalkSpeed : world.walkSpeed
                 )
             }
             update(node: node, entity: renderEntity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
@@ -209,7 +209,7 @@ final class RaidSceneController: NSObject {
                     now: now,
                     tickInterval: tickInterval,
                     interpolate: true,
-                    referenceSpeed: world.walkSpeed
+                    referenceSpeed: entity.kind == .mob ? world.mobWalkSpeed : world.walkSpeed
                 )
             }
             update(node: node, entity: renderEntity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
