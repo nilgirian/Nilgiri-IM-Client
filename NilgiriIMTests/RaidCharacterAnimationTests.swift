@@ -938,4 +938,69 @@ final class RaidCharacterAnimationTests: XCTestCase {
         let rightSample = smoother.sample(id: "p2", fallbackX: 100, fallbackZ: 250.0, animState: .walk, isFallen: false, now: 0.36, tickInterval: tickInterval, interpolate: true)
         XCTAssertEqual(RaidCharacterAnimator.locomotion(for: RaidAnimationObservation(dt: 0.016, speed: rightSample.speed, moveAngle: rightSample.moveAngle, isMoving: rightSample.isMoving, animState: .walk, isDead: false)), .strafeRight)
     }
+
+    func testLocalPredictorIgnoresDuplicateTickRedrawsAndResumesAfterKillAndCombatLock() {
+        var world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        let predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0, tick: 1)
+
+        // Simulate combat lock (stun) then clearing, plus a mob replaced by a corpse in world.entities.
+        predictor.ingestServer(x: player.x + 2, z: player.z, movementLocked: true, now: 0.04, tick: 2)
+        let locked = predictor.step(dt: 1.0 / 60.0, moveX: 1, moveZ: 0, facing: 0, movementLocked: true, world: world, now: 0.05)
+        XCTAssertFalse(locked.isMoving)
+        XCTAssertEqual(locked.x, player.x + 2, accuracy: 1e-6)
+
+        // Replace living mob with a corpse (simulating killing a beastly fido) and clear movementLocked.
+        world.entities.removeAll { $0.kind == .mob }
+        world.entities.append(RaidEntity(
+            id: "corpse-fido-1", kind: .corpse, label: "a misshapen corpse of a beastly fido",
+            x: player.x + 6, y: 0, z: player.z, facing: 0, radius: 2, height: 1,
+            modelId: "npc_fido", animState: .idle, flags: ["dead"]
+        ))
+        predictor.ingestServer(x: player.x + 2, z: player.z, movementLocked: false, now: 0.08, tick: 3)
+
+        // Now simulate 60 Hz SwiftUI redraws re-ingesting the SAME server tick (tick: 3) for 0.45s
+        // while moving forward (network stall): must NOT false-trigger serverBlocked or stutter backward.
+        let dt = 1.0 / 60.0
+        var prevX = predictor.x
+        for frame in 1...27 {
+            let now = 0.08 + Double(frame) * dt
+            predictor.ingestServer(x: player.x + 2, z: player.z, movementLocked: false, now: now, tick: 3)
+            let motion = predictor.step(dt: dt, moveX: 1, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now)
+            XCTAssertGreaterThan(motion.x, prevX + 0.05, "Stale tick redraws must not stall prediction at frame \(frame)")
+            XCTAssertTrue(motion.isMoving)
+            prevX = motion.x
+        }
+    }
+
+    func testLocalPredictorDoesNotSnapBackwardOnStopWithinTolerance() {
+        let world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        let predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0, tick: 1)
+
+        let dt = 1.0 / 60.0
+        var now = 0.0
+        for frame in 1...12 {
+            now = Double(frame) * dt
+            _ = predictor.step(dt: dt, moveX: 1, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now)
+        }
+        let stopX = predictor.x
+
+        // Server settles 1.6 ft behind predicted stop point (within 2.0 ft tolerance), even with a stale lastServerMoveAt.
+        predictor.ingestServer(x: stopX - 1.6, z: player.z, movementLocked: false, now: now + 0.15, tick: 2)
+        for frame in 1...60 {
+            let t = now + Double(frame) * dt
+            let motion = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: t)
+            XCTAssertFalse(motion.isMoving)
+            XCTAssertEqual(motion.x, stopX, accuracy: 1e-6, "Must not snap backward within stop tolerance at frame \(frame)")
+        }
+
+        // If server is far away (> 2.0 ft, e.g. 5.0 ft behind), converge gently without instant snap.
+        predictor.ingestServer(x: stopX - 5.0, z: player.z, movementLocked: false, now: now + 1.1, tick: 3)
+        let firstPull = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now + 1.1 + dt)
+        XCTAssertLessThan(firstPull.x, stopX)
+        XCTAssertGreaterThan(firstPull.x, stopX - 0.5, "Large divergence must pull gently, not snap")
+    }
 }
