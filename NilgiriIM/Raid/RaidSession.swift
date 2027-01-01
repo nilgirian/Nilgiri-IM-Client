@@ -125,6 +125,11 @@ final class RaidSession: ObservableObject {
     private var padY = 0.0
     /// Lateral strafe: `+1` Right, `-1` Left. Facing stays put.
     private var strafe = 0.0
+    /// Mac keyboard only (arrow keys / X / Y). Kept apart from the pad and
+    /// strafe buttons so releasing one control never cancels another.
+    private var keyPadX = 0.0
+    private var keyPadY = 0.0
+    private var keyStrafe = 0.0
     private var steerFacing = 0.0
     private var lastSentMove = (dx: 0.0, dz: 0.0)
     private var lastSentFacing: Double?
@@ -180,6 +185,9 @@ final class RaidSession: ObservableObject {
         padX = 0
         padY = 0
         strafe = 0
+        keyPadX = 0
+        keyPadY = 0
+        keyStrafe = 0
         steerFacing = world.selfPlayer?.facing ?? 0
         setMove(dx: 0, dz: 0)
         startLoop()
@@ -260,6 +268,9 @@ final class RaidSession: ObservableObject {
         padX = 0
         padY = 0
         strafe = 0
+        keyPadX = 0
+        keyPadY = 0
+        keyStrafe = 0
         steerFacing = world.selfPlayer?.facing ?? 0
         lastSentFacing = nil
         setMove(dx: 0, dz: 0)
@@ -290,6 +301,23 @@ final class RaidSession: ObservableObject {
         }
     }
 
+    /// Mac keyboard steering, same axes as the pad and strafe buttons:
+    /// `padX > 0` turns right, `padY > 0` walks forward, `strafe > 0` strafes right.
+    /// Always steers the player, even while the pad is in camera-orbit mode.
+    func setMacKeyboardMove(padX: Double, padY: Double, strafe: Double) {
+        keyPadX = RaidMath.clamp(padX, min: -1, max: 1)
+        keyPadY = RaidMath.clamp(padY, min: -1, max: 1)
+        keyStrafe = RaidMath.clamp(strafe, min: -1, max: 1)
+        applyControls(dt: 0)
+    }
+
+    private var combinedPadX: Double { RaidMath.clamp(padX + keyPadX, min: -1, max: 1) }
+    private var combinedPadY: Double { RaidMath.clamp(padY + keyPadY, min: -1, max: 1) }
+    private var combinedStrafe: Double { RaidMath.clamp(strafe + keyStrafe, min: -1, max: 1) }
+    private var keyboardIdle: Bool {
+        abs(keyPadX) < 1e-9 && abs(keyPadY) < 1e-9 && abs(keyStrafe) < 1e-9
+    }
+
     /// Press-and-hold strafe. `strafe > 0` is Right. Does not change facing.
     func setStrafe(_ strafe: Double) {
         self.strafe = RaidMath.clamp(strafe, min: -1, max: 1)
@@ -297,7 +325,7 @@ final class RaidSession: ObservableObject {
     }
 
     private var controlsIdle: Bool {
-        abs(padX) < 1e-9 && abs(padY) < 1e-9 && abs(strafe) < 1e-9
+        abs(padX) < 1e-9 && abs(padY) < 1e-9 && abs(strafe) < 1e-9 && keyboardIdle
     }
 
     func toggleCameraOrbit() {
@@ -405,7 +433,12 @@ final class RaidSession: ObservableObject {
                 orbitYaw = next.orbitYaw
                 orbitPitch = next.orbitPitch
             }
-            setMove(dx: 0, dz: 0)
+            if keyboardIdle {
+                setMove(dx: 0, dz: 0)
+                return
+            }
+            // The pad is steering the camera; the Mac keyboard still moves the player.
+            applyPlayerSteer(padX: keyPadX, padY: keyPadY, strafe: keyStrafe, dt: dt)
             return
         }
 
@@ -414,6 +447,15 @@ final class RaidSession: ObservableObject {
             return
         }
 
+        applyPlayerSteer(padX: combinedPadX, padY: combinedPadY, strafe: combinedStrafe, dt: dt)
+    }
+
+    /// Tank steering shared by the pad, strafe buttons, and Mac keyboard.
+    private func applyPlayerSteer(padX: Double, padY: Double, strafe: Double, dt: Double) {
+        if let player = world.selfPlayer, player.movementLocked {
+            setMove(dx: 0, dz: 0)
+            return
+        }
         if dt > 0 {
             let steered = RaidMath.applyTankSteerAndStrafe(
                 facing: steerFacing,

@@ -121,6 +121,13 @@ struct RaidView: View {
                 RaidViewport(session: raid)
                     .ignoresSafeArea()
 
+                if RaidMacControls.isRunningOnMac {
+                    RaidMacKeyboardControls(session: raid)
+                        .frame(width: 0, height: 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+
                 VStack(spacing: 0) {
                     topBar
                     Spacer()
@@ -209,6 +216,7 @@ struct RaidView: View {
         }
         .onDisappear {
             raid.setStrafe(0)
+            raid.setMacKeyboardMove(padX: 0, padY: 0, strafe: 0)
             raid.shutdown()
             RaidOrientation.restorePlay(ifPresentationID: orientationPresentationID)
         }
