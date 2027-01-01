@@ -9,11 +9,12 @@ final class RaidMacControlsTests: XCTestCase {
         XCTAssertEqual(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardDownArrow), .backward)
         XCTAssertEqual(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardLeftArrow), .turnLeft)
         XCTAssertEqual(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardRightArrow), .turnRight)
-        XCTAssertEqual(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardX), .strafeLeft)
-        XCTAssertEqual(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardY), .strafeRight)
-        XCTAssertNil(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardZ))
-        XCTAssertEqual(RaidMacKeyState.key(for: GCKeyCode.keyX), .strafeLeft)
-        XCTAssertEqual(RaidMacKeyState.key(for: GCKeyCode.keyY), .strafeRight)
+        XCTAssertEqual(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardZ), .strafeLeft)
+        XCTAssertEqual(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardX), .strafeRight)
+        XCTAssertNil(RaidMacKeyState.key(for: UIKeyboardHIDUsage.keyboardY))
+        XCTAssertEqual(RaidMacKeyState.key(for: GCKeyCode.keyZ), .strafeLeft)
+        XCTAssertEqual(RaidMacKeyState.key(for: GCKeyCode.keyX), .strafeRight)
+        XCTAssertNil(RaidMacKeyState.key(for: GCKeyCode.keyY))
     }
 
     func testHeldKeysCombineAndRelease() {
@@ -38,5 +39,23 @@ final class RaidMacControlsTests: XCTestCase {
         XCTAssertEqual(state.axes.padX, 0)
         XCTAssertEqual(state.axes.padY, 0)
         XCTAssertEqual(state.axes.strafe, 0)
+    }
+
+    @MainActor
+    func testKeyCommandsClaimArrowsAndZXWithSystemPriority() {
+        let commands = RaidMacKeyState.makeKeyCommands(action: #selector(RaidMacKeyCaptureController.raidHandleMacKeyCommand(_:)))
+        let inputs = Set(commands.compactMap(\.input))
+        XCTAssertEqual(
+            inputs,
+            Set([
+                UIKeyCommand.inputUpArrow,
+                UIKeyCommand.inputDownArrow,
+                UIKeyCommand.inputLeftArrow,
+                UIKeyCommand.inputRightArrow,
+                "z",
+                "x"
+            ])
+        )
+        XCTAssertTrue(commands.allSatisfy { $0.wantsPriorityOverSystemBehavior })
     }
 }

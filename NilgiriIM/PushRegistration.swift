@@ -41,7 +41,7 @@ enum PushRegistration {
     }
 }
 
-final class AppDelegate: NSObject, UIApplicationDelegate {
+final class AppDelegate: UIResponder, UIApplicationDelegate {
     static var session: IMSession?
     /// Login and character creation set this to portrait on iPhone. The transcript restores `.all`.
     static var orientationLock: UIInterfaceOrientationMask = .all
@@ -86,6 +86,66 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     ) {
         Task { @MainActor in
             AppDelegate.session?.status = "Push token failed: \(error.localizedDescription)"
+        }
+    }
+
+    // Mac-only raid fallback: if SwiftUI's hosting controller shifts first responder
+    // away from RaidMacKeyCaptureController, consuming handled keys here prevents
+    // macOS from playing the unhandled-key beep.
+    override var keyCommands: [UIKeyCommand]? {
+        guard RaidMacControls.isRunningOnMac else { return super.keyCommands }
+        let raidCommands = RaidMacKeyboardRouter.shared.activeKeyCommands(
+            action: #selector(raidHandleMacKeyCommand(_:))
+        )
+        if raidCommands.isEmpty {
+            return super.keyCommands
+        }
+        return (super.keyCommands ?? []) + raidCommands
+    }
+
+    @objc func raidHandleMacKeyCommand(_ sender: UIKeyCommand) {}
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard RaidMacControls.isRunningOnMac else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        let unhandled = RaidMacKeyboardRouter.shared.handlePresses(presses, pressed: true)
+        if !unhandled.isEmpty {
+            super.pressesBegan(unhandled, with: event)
+        }
+    }
+
+    override func pressesChanged(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard RaidMacControls.isRunningOnMac else {
+            super.pressesChanged(presses, with: event)
+            return
+        }
+        let unhandled = RaidMacKeyboardRouter.shared.handlePresses(presses, pressed: nil)
+        if !unhandled.isEmpty {
+            super.pressesChanged(unhandled, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard RaidMacControls.isRunningOnMac else {
+            super.pressesEnded(presses, with: event)
+            return
+        }
+        let unhandled = RaidMacKeyboardRouter.shared.handlePresses(presses, pressed: false)
+        if !unhandled.isEmpty {
+            super.pressesEnded(unhandled, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard RaidMacControls.isRunningOnMac else {
+            super.pressesCancelled(presses, with: event)
+            return
+        }
+        let unhandled = RaidMacKeyboardRouter.shared.handlePresses(presses, pressed: false)
+        if !unhandled.isEmpty {
+            super.pressesCancelled(unhandled, with: event)
         }
     }
 }
