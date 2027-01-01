@@ -42,6 +42,7 @@ struct RaidViewport: UIViewRepresentable {
             scroll.allowedScrollTypesMask = .all
             // Never claim finger or pointer drags; only scroll events.
             scroll.allowedTouchTypes = []
+            scroll.cancelsTouchesInView = false
             view.addGestureRecognizer(scroll)
         }
 
@@ -92,6 +93,9 @@ struct RaidViewport: UIViewRepresentable {
 
         @MainActor
         @objc func tapped(_ gesture: UITapGestureRecognizer) {
+            if RaidMacControls.isRunningOnMac {
+                RaidMacKeyboardRouter.shared.reclaimFirstResponderIfNeeded()
+            }
             guard let view else { return }
             let point = gesture.location(in: view)
             let hits = view.hitTest(point, options: [

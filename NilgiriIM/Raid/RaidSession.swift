@@ -885,6 +885,9 @@ final class RaidSession: ObservableObject {
         }
         let dt = min(0.1, link.timestamp - lastTick)
         lastTick = link.timestamp
+        if RaidMacControls.isRunningOnMac {
+            RaidMacKeyboardRouter.shared.pollForFrame()
+        }
         applyControls(dt: dt)
         if mode == .sandbox, let sandbox {
             sandbox.tick(dt: dt, now: Date().timeIntervalSince1970)

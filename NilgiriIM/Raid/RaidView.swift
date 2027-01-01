@@ -653,48 +653,153 @@ private struct RaidCameraOrbitButton: View {
 }
 
 /// Lower-left analog pad. Reports a continuous pad vector while held.
-private struct RaidDPad: View {
+/// Uses raw UIKit touch tracking (like `RaidImmediateHoldView`) so mouse drags
+/// on Mac ("Designed for iPad") and finger holds never stutter or drop during
+/// 60 Hz SwiftUI updates or superview gesture arbitration.
+private struct RaidDPad: UIViewRepresentable {
     var cameraOrbitActive: Bool
     var onChange: (Double, Double) -> Void
-    @State private var knob = CGSize.zero
-    private let size: CGFloat = 118
-    private let knobSize: CGFloat = 46
 
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.white.opacity(0.12))
-            Circle()
-                .stroke(Color.white.opacity(0.35), lineWidth: 1)
-            Circle()
-                .fill(Color.white.opacity(0.35))
-                .frame(width: knobSize, height: knobSize)
-                .offset(knob)
+    func makeUIView(context: Context) -> RaidDPadView {
+        let view = RaidDPadView()
+        view.onChange = onChange
+        view.accessibilityLabel = cameraOrbitActive ? "Camera" : "Move"
+        return view
+    }
+
+    func updateUIView(_ view: RaidDPadView, context: Context) {
+        view.onChange = onChange
+        view.accessibilityLabel = cameraOrbitActive ? "Camera" : "Move"
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: RaidDPadView, context: Context) -> CGSize? {
+        CGSize(width: 118, height: 118)
+    }
+
+    static func dismantleUIView(_ view: RaidDPadView, coordinator: ()) {
+        view.resetTracking()
+        view.onChange = nil
+    }
+}
+
+/// Raw-touch UIKit analog pad. Tracks a single `UITouch` directly from
+/// `touchesBegan` through `touchesEnded` without SwiftUI gesture churn.
+final class RaidDPadView: UIView {
+    var onChange: ((Double, Double) -> Void)?
+    private let padSize: CGFloat = 118
+    private let knobSize: CGFloat = 46
+    private let knobView = UIView()
+    private var activeTouch: UITouch?
+
+    override init(frame: CGRect) {
+        super.init(frame: CGRect(origin: frame.origin, size: CGSize(width: 118, height: 118)))
+        translatesAutoresizingMaskIntoConstraints = false
+        isMultipleTouchEnabled = false
+        isExclusiveTouch = false
+        isUserInteractionEnabled = true
+        isAccessibilityElement = true
+        backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        layer.cornerRadius = padSize / 2
+        layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
+        layer.borderWidth = 1
+
+        knobView.isUserInteractionEnabled = false
+        knobView.backgroundColor = UIColor.white.withAlphaComponent(0.35)
+        knobView.frame = CGRect(x: 0, y: 0, width: knobSize, height: knobSize)
+        knobView.layer.cornerRadius = knobSize / 2
+        knobView.center = CGPoint(x: padSize / 2, y: padSize / 2)
+        addSubview(knobView)
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: padSize),
+            heightAnchor.constraint(equalToConstant: padSize)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: padSize, height: padSize)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = min(bounds.width, bounds.height) / 2
+        if activeTouch == nil {
+            knobView.center = CGPoint(x: bounds.midX, y: bounds.midY)
         }
-        .frame(width: size, height: size)
-        .contentShape(Circle())
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    let radius = (size - knobSize) / 2
-                    var dx = value.location.x - size / 2
-                    var dy = value.location.y - size / 2
-                    let length = hypot(dx, dy)
-                    if length > radius, length > 0 {
-                        dx = dx / length * radius
-                        dy = dy / length * radius
-                    }
-                    knob = CGSize(width: dx, height: dy)
-                    // padX > 0 is Right on the pad; padY > 0 is Up. Session maps
-                    // those axes to player steering or camera orbit.
-                    onChange(Double(dx / radius), Double(-dy / radius))
-                }
-                .onEnded { _ in
-                    knob = .zero
-                    onChange(0, 0)
-                }
-        )
-        .accessibilityLabel(cameraOrbitActive ? "Camera" : "Move")
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let dx = point.x - bounds.midX
+        let dy = point.y - bounds.midY
+        let r = min(bounds.width, bounds.height) / 2
+        return dx * dx + dy * dy <= r * r
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Never let an ancestor pan/tap recognizer steal an active pad drag.
+        false
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            resetTracking()
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if RaidMacControls.isRunningOnMac {
+            RaidMacKeyboardRouter.shared.reclaimFirstResponderIfNeeded()
+        }
+        guard activeTouch == nil, let touch = touches.first else { return }
+        activeTouch = touch
+        update(for: touch)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        update(for: activeTouch)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        resetTracking()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let activeTouch, touches.contains(activeTouch) else { return }
+        resetTracking()
+    }
+
+    func resetTracking() {
+        let wasTracking = activeTouch != nil
+        activeTouch = nil
+        knobView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        if wasTracking {
+            onChange?(0, 0)
+        }
+    }
+
+    private func update(for touch: UITouch) {
+        let location = touch.location(in: self)
+        let centerX = bounds.midX
+        let centerY = bounds.midY
+        let radius = max(1, (min(bounds.width, bounds.height) - knobSize) / 2)
+        var dx = location.x - centerX
+        var dy = location.y - centerY
+        let length = hypot(dx, dy)
+        if length > radius, length > 0 {
+            dx = dx / length * radius
+            dy = dy / length * radius
+        }
+        knobView.center = CGPoint(x: centerX + dx, y: centerY + dy)
+        // padX > 0 is Right on the pad; padY > 0 is Up. Session maps
+        // those axes to player steering or camera orbit.
+        onChange?(Double(dx / radius), Double(-dy / radius))
     }
 }
 
