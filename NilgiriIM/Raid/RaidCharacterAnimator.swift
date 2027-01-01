@@ -449,7 +449,8 @@ final class RaidEntityMotionSmoother {
         isFallen: Bool,
         now: TimeInterval,
         tickInterval: TimeInterval,
-        interpolate: Bool
+        interpolate: Bool,
+        referenceSpeed: Double = RaidCharacterAnimator.referenceWalkSpeed
     ) -> RaidSmoothedMotion {
         guard let entry = entries[id] else {
             return RaidSmoothedMotion(x: fallbackX, z: fallbackZ, speed: 0, moveAngle: 0, isMoving: false)
@@ -486,7 +487,7 @@ final class RaidEntityMotionSmoother {
             return RaidSmoothedMotion(
                 x: pos.x,
                 z: pos.z,
-                speed: RaidCharacterAnimator.referenceWalkSpeed,
+                speed: referenceSpeed,
                 moveAngle: entry.moveAngle,
                 isMoving: true
             )
@@ -528,11 +529,12 @@ final class RaidEntityMotionSmoother {
 /// as the server, and reconciles gently against authoritative server ticks without stalling
 /// across network jitter or rubberbanding on stop.
 final class RaidLocalMovePredictor {
-    /// Stop-position tolerance (ft): within this distance of the settled server position,
-    /// keep the local stop point instead of pulling the character backward.
-    static let stopSnapTolerance: Double = 2.0
-    /// Grace window (s) after releasing movement while the server receives the stop and catches up.
-    static let stopGraceDuration: TimeInterval = 0.40
+    /// Current stop / moving-lead tolerance (ft), derived from the server's movement speed.
+    /// While stopped, a server position within this distance never moves the character.
+    private var tolerance: Double = RaidMath.predictionTolerance(speed: RaidMath.walkSpeed, tickHz: RaidMath.defaultTickHz)
+    /// Beyond the tolerance, a settled divergence must persist this many distinct server ticks
+    /// before the stopped player is eased toward the server.
+    static let stopDivergenceTicks: Int = 5
     /// Consecutive distinct server ticks with zero server movement required before treating the server as blocked.
     static let blockedTickThreshold: Int = 10
 
@@ -545,8 +547,9 @@ final class RaidLocalMovePredictor {
     private var lastServerIngestAt: TimeInterval = 0
     private var lastServerTick: Int?
     private var unchangedServerTicks: Int = 0
-    private var stoppedMovingAt: TimeInterval = 0
     private var wasMoving = false
+    /// Distinct server ticks in a row, while stopped, where the server position was farther than the tolerance.
+    private var stoppedDivergentTicks = 0
     private(set) var currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
 
     func reset() {
@@ -556,7 +559,8 @@ final class RaidLocalMovePredictor {
         lastServerIngestAt = 0
         lastServerTick = nil
         unchangedServerTicks = 0
-        stoppedMovingAt = 0
+        stoppedDivergentTicks = 0
+        tolerance = RaidMath.predictionTolerance(speed: RaidMath.walkSpeed, tickHz: RaidMath.defaultTickHz)
         currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
     }
 
@@ -582,6 +586,13 @@ final class RaidLocalMovePredictor {
         let moved = hypot(serverX - self.serverX, serverZ - self.serverZ)
         lastServerTick = tick
         lastServerIngestAt = now
+        if !wasMoving {
+            if hypot(serverX - x, serverZ - z) > tolerance {
+                stoppedDivergentTicks += 1
+            } else {
+                stoppedDivergentTicks = 0
+            }
+        }
         if moved > 1e-4 {
             lastServerMoveAt = now
             unchangedServerTicks = 0
@@ -624,14 +635,16 @@ final class RaidLocalMovePredictor {
             return currentMotion
         }
         let clampedDt = min(max(dt, 0), 0.1)
+        tolerance = world.predictionTolerance
         let mag = hypot(moveX, moveZ)
         if mag > 0.05 {
             if !wasMoving {
                 unchangedServerTicks = 0
+                stoppedDivergentTicks = 0
             }
             wasMoving = true
-            let stepX = moveX * RaidMath.walkSpeed * clampedDt
-            let stepZ = moveZ * RaidMath.walkSpeed * clampedDt
+            let stepX = moveX * world.walkSpeed * clampedDt
+            let stepZ = moveZ * world.walkSpeed * clampedDt
             var boxes: [(x: Double, z: Double, halfExtent: Double)] = []
             var circles: [(x: Double, z: Double, radius: Double)] = []
             for entity in world.entities where entity.id != player.id {
@@ -651,7 +664,7 @@ final class RaidLocalMovePredictor {
             let movedZ = next.z - z
             x = next.x
             z = next.z
-            let actualSpeed = clampedDt > 1e-5 ? hypot(movedX, movedZ) / clampedDt : RaidMath.walkSpeed * mag
+            let actualSpeed = clampedDt > 1e-5 ? hypot(movedX, movedZ) / clampedDt : world.walkSpeed * mag
 
             // Reconcile gently against authoritative server position while allowing normal RTT lead.
             let dirX = moveX / mag
@@ -668,7 +681,7 @@ final class RaidLocalMovePredictor {
 
                 let receivingTicks = (now - lastServerIngestAt) < 0.35
                 let serverBlocked = receivingTicks && unchangedServerTicks >= Self.blockedTickThreshold
-                let maxLead = serverBlocked ? 0.0 : 6.0
+                let maxLead = serverBlocked ? 0.0 : tolerance
                 if along > maxLead {
                     let excess = along - maxLead
                     let alphaAlong = 1.0 - exp(-clampedDt / 0.12)
@@ -685,7 +698,7 @@ final class RaidLocalMovePredictor {
 
             let moving = actualSpeed > 0.5
             let moveAngle = RaidMath.wrapAngle(RaidMath.facing(dx: moveX, dz: moveZ) - facing)
-            let reportedSpeed = moving ? min(max(actualSpeed, 0), RaidMath.walkSpeed) : 0
+            let reportedSpeed = moving ? min(max(actualSpeed, 0), world.walkSpeed) : 0
             currentMotion = RaidSmoothedMotion(
                 x: x,
                 z: z,
@@ -698,14 +711,19 @@ final class RaidLocalMovePredictor {
 
         if wasMoving {
             wasMoving = false
-            stoppedMovingAt = now
+            // Judge divergence only from server ticks that arrive after the stop.
+            stoppedDivergentTicks = 0
         }
         let distToServer = hypot(serverX - x, serverZ - z)
-        // Hold the local stop position while our stop message is in flight, and keep it when
-        // the settled server position is within tolerance so stopping never snaps backward.
-        let inStopGrace = (now - stoppedMovingAt) < Self.stopGraceDuration && distToServer < 6.0
-        if !inStopGrace && distToServer > Self.stopSnapTolerance && clampedDt > 0 {
-            let excess = distToServer - Self.stopSnapTolerance
+        // Once stopped, hold the local stop position indefinitely while the server settles within
+        // tolerance, so stopping never slides the character back. Only a divergence beyond the
+        // tolerance that persists across several server ticks (and is not a teleport, which snaps
+        // in ingestServer) eases the player toward the server, and only down to the tolerance edge.
+        if distToServer > tolerance,
+           stoppedDivergentTicks >= Self.stopDivergenceTicks,
+           unchangedServerTicks >= 2,
+           clampedDt > 0 {
+            let excess = distToServer - tolerance
             let alpha = 1.0 - exp(-clampedDt / 0.35)
             let pull = excess * alpha
             x += ((serverX - x) / distToServer) * pull

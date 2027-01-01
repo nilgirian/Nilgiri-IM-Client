@@ -134,6 +134,10 @@ struct RaidWorld: Equatable {
     var meleeSerial: [String: Int] = [:]
     /// Monotonic count of spell casts per entity.
     var castSerial: [String: Int] = [:]
+    /// Authoritative player movement speed (ft/s), for both walking and strafing.
+    var walkSpeed: Double = RaidMath.walkSpeed
+
+    var predictionTolerance: Double { RaidMath.predictionTolerance(speed: walkSpeed, tickHz: tickHz) }
 
     /// Nameplate flash duration after another character hits the local player.
     static let attackFlashDuration: TimeInterval = 0.25

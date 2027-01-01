@@ -1103,18 +1103,18 @@ final class RaidMathTests: XCTestCase {
         }
         var now: TimeInterval = 1
         // Stay north of fido so the walk to the fountain is not blocked by a chase.
-        for _ in 0..<200 {
+        for _ in 0..<400 {
             walk(engine, towardX: 2, towardZ: 420, facing: true)
             engine.tick(dt: 0.05, now: now)
             now += 0.05
         }
-        for _ in 0..<800 {
+        for _ in 0..<1600 {
             walk(engine, towardX: fountain.x, towardZ: 420, facing: true)
             engine.tick(dt: 0.05, now: now)
             now += 0.05
             assertLiveCharactersSeparated(engine)
         }
-        for _ in 0..<200 {
+        for _ in 0..<400 {
             walk(engine, towardX: fountain.x, towardZ: fountain.z, facing: true)
             engine.tick(dt: 0.05, now: now)
             now += 0.05
@@ -1416,17 +1416,17 @@ final class RaidMathTests: XCTestCase {
             return 1
         }
         var now: TimeInterval = 1
-        for _ in 0..<200 {
+        for _ in 0..<400 {
             walk(engine, towardX: 2, towardZ: 420, facing: true)
             engine.tick(dt: 0.05, now: now)
             now += 0.05
         }
-        for _ in 0..<800 {
+        for _ in 0..<1600 {
             walk(engine, towardX: fountain.x, towardZ: 420, facing: true)
             engine.tick(dt: 0.05, now: now)
             now += 0.05
         }
-        for _ in 0..<200 {
+        for _ in 0..<400 {
             walk(engine, towardX: fountain.x, towardZ: fountain.z, facing: true)
             engine.tick(dt: 0.05, now: now)
             now += 0.05

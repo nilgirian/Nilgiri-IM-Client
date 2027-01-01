@@ -37,6 +37,11 @@ final class RaidSceneController: NSObject {
     private var lastIngestedTick: Int?
     struct LocalMoveInput { var dx: Double; var dz: Double; var facing: Double }
     var localMoveProvider: (() -> LocalMoveInput)?
+    /// Current predicted local-player position in live mode, or nil before the first server tick.
+    var localPredictedPosition: (x: Double, z: Double)? {
+        guard playMode == .live, localPredictor.isInitialized else { return nil }
+        return (localPredictor.x, localPredictor.z)
+    }
     private var latestWorld: RaidWorld?
     private var lastAnimationTime: [String: TimeInterval] = [:]
     /// True once a non-empty world frame has been applied; newly appearing corpses after that play their fall animation.
@@ -147,7 +152,8 @@ final class RaidSceneController: NSObject {
                     isFallen: entity.isFallen,
                     now: now,
                     tickInterval: tickInterval,
-                    interpolate: interpolate
+                    interpolate: interpolate,
+                    referenceSpeed: world.walkSpeed
                 )
             }
             update(node: node, entity: renderEntity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
@@ -202,7 +208,8 @@ final class RaidSceneController: NSObject {
                     isFallen: entity.isFallen,
                     now: now,
                     tickInterval: tickInterval,
-                    interpolate: true
+                    interpolate: true,
+                    referenceSpeed: world.walkSpeed
                 )
             }
             update(node: node, entity: renderEntity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))

@@ -24,7 +24,18 @@ enum RaidMath {
     static let defaultMapLength = 1000.0
     static let defaultMapWidth = 500.0
     static let defaultTickHz = 25.0
-    static let walkSpeed = 24.0
+    /// Default player speed (ft/s), matching the raid service. Walking and strafing use the same speed.
+    static let walkSpeed = 12.0
+    /// Speed advertised by the server in raid_init, or the default for older servers or invalid values.
+    static func resolvedWalkSpeed(_ advertised: Double?) -> Double {
+        guard let advertised, advertised.isFinite, advertised > 0 else { return walkSpeed }
+        return advertised
+    }
+    /// Allowed prediction lead: speed x (about 170 ms RTT + two ticks). 3 ft at 12 ft/s and 25 Hz.
+    static func predictionTolerance(speed: Double, tickHz: Double) -> Double {
+        let hz = tickHz.isFinite && tickHz > 0 ? tickHz : defaultTickHz
+        return speed * (0.17 + 2.0 / hz)
+    }
     static let mobWalkSpeed = 14.0
     /// Neo-Nilgiri `FightEvent.PULSE`: one fight round is `1,753 ms`.
     static let fightRoundInterval: TimeInterval = 1.753

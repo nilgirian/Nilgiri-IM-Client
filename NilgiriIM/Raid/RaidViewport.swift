@@ -78,6 +78,9 @@ struct RaidViewport: UIViewRepresentable {
         session.onLiveFrame = { [weak coordinator] in
             coordinator?.controller.renderLiveFrame()
         }
+        session.localStopPositionProvider = { [weak coordinator] in
+            coordinator?.controller.localPredictedPosition
+        }
         context.coordinator.controller.apply(world: session.world)
         view.pointOfView = context.coordinator.controller.cameraNode
     }

@@ -359,7 +359,7 @@ final class RaidCharacterAnimationTests: XCTestCase {
         let animator = RaidCharacterAnimator { _ in 0 }
         let tickInterval = 1.0 / 25.0 // 40 ms server ticks
         let renderDt = 1.0 / 60.0     // 16.67 ms display frames
-        let walkSpeed = RaidMath.walkSpeed // 20 ft/s
+        let walkSpeed = RaidMath.walkSpeed // 12 ft/s
 
         // Initial tick at t = 0
         smoother.ingest(id: "p1", x: 10, z: 250, facing: 0, now: 0, tickInterval: tickInterval, interpolate: true)
@@ -368,7 +368,7 @@ final class RaidCharacterAnimationTests: XCTestCase {
         var previousRenderX = 10.0
         var walkedFrames = 0
 
-        // Simulate 0.6s of walking straight along +X at 20 ft/s: 25 Hz server ticks, 60 Hz renders.
+        // Simulate 0.6s of walking straight along +X at 12 ft/s: 25 Hz server ticks, 60 Hz renders.
         for frame in 1...36 {
             let now = Double(frame) * renderDt
             if now + 1e-9 >= nextServerTick {
@@ -412,7 +412,8 @@ final class RaidCharacterAnimationTests: XCTestCase {
         }
         XCTAssertGreaterThan(walkedFrames, 30)
         // Walk clip time actually progresses smoothly through the cycle instead of resetting to 0.
-        XCTAssertGreaterThan(animator.currentTime, 0.25)
+        XCTAssertGreaterThan(animator.currentTime, 0.10)
+        XCTAssertEqual(animator.current, .walk)
 
         // Stop moving: after hold window (~120 ms), transitions cleanly to idle.
         let stopAt = 36 * renderDt + 0.20
@@ -968,7 +969,8 @@ final class RaidCharacterAnimationTests: XCTestCase {
             let now = 0.08 + Double(frame) * dt
             predictor.ingestServer(x: player.x + 2, z: player.z, movementLocked: false, now: now, tick: 3)
             let motion = predictor.step(dt: dt, moveX: 1, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now)
-            XCTAssertGreaterThan(motion.x, prevX + 0.05, "Stale tick redraws must not stall prediction at frame \(frame)")
+            // Full speed until the 3 ft lead cap; after that the predictor slows but never pulls back.
+            XCTAssertGreaterThan(motion.x, prevX + (frame <= 15 ? 0.05 : 0.0), "Stale tick redraws must not stall prediction at frame \(frame)")
             XCTAssertTrue(motion.isMoving)
             prevX = motion.x
         }
@@ -997,10 +999,159 @@ final class RaidCharacterAnimationTests: XCTestCase {
             XCTAssertEqual(motion.x, stopX, accuracy: 1e-6, "Must not snap backward within stop tolerance at frame \(frame)")
         }
 
-        // If server is far away (> 2.0 ft, e.g. 5.0 ft behind), converge gently without instant snap.
-        predictor.ingestServer(x: stopX - 5.0, z: player.z, movementLocked: false, now: now + 1.1, tick: 3)
-        let firstPull = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now + 1.1 + dt)
-        XCTAssertLessThan(firstPull.x, stopX)
-        XCTAssertGreaterThan(firstPull.x, stopX - 0.5, "Large divergence must pull gently, not snap")
+        // Server 2.8 ft behind is still within the 3 ft stop tolerance: hold the stop point.
+        predictor.ingestServer(x: stopX - 2.8, z: player.z, movementLocked: false, now: now + 1.1, tick: 3)
+        let held = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now + 1.1 + dt)
+        XCTAssertEqual(held.x, stopX, accuracy: 1e-6)
+
+        // Real divergence (9 ft behind) that persists across settled server ticks eases gently, never snaps.
+        var tick = 4
+        var t = now + 1.2
+        predictor.ingestServer(x: stopX - 9.0, z: player.z, movementLocked: false, now: t, tick: tick)
+        var firstPull: RaidSmoothedMotion?
+        for i in 0..<40 {
+            t += dt
+            if i % 3 == 0 {
+                tick += 1
+                predictor.ingestServer(x: stopX - 9.0, z: player.z, movementLocked: false, now: t, tick: tick)
+            }
+            let m = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: t)
+            if firstPull == nil && m.x < stopX - 1e-9 { firstPull = m }
+            XCTAssertGreaterThanOrEqual(m.x, stopX - 6.0 - 1e-6, "Correction stops at the tolerance edge")
+        }
+        XCTAssertNotNil(firstPull)
+        XCTAssertGreaterThan(firstPull!.x, stopX - 0.5, "Large divergence must pull gently, not snap")
+    }
+
+    func testStopWithServerLagUpToThreeFeetNeverSlidesBackOverOneSecondOfTicks() {
+        let world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        let dt = 1.0 / 60.0
+        let tickDt = 1.0 / 25.0
+        for lag in [1.0, 1.5, 2.0, 2.5, 3.0] {
+            for strafe in [false, true] {
+                let predictor = RaidLocalMovePredictor()
+                predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0, tick: 1)
+                var now = 0.0
+                var tick = 1
+                var nextTick = tickDt
+                let mx = strafe ? 0.0 : 1.0
+                let mz = strafe ? 1.0 : 0.0
+                // Walk (or strafe right) for 1 s; server ticks trail the prediction by the lag.
+                while now < 1.0 {
+                    now += dt
+                    if now >= nextTick {
+                        tick += 1
+                        let sx = strafe ? player.x : predictor.x - lag
+                        let sz = strafe ? predictor.z - lag : player.z
+                        predictor.ingestServer(x: sx, z: sz, movementLocked: false, now: now, tick: tick)
+                        nextTick += tickDt
+                    }
+                    _ = predictor.step(dt: dt, moveX: mx, moveZ: mz, facing: 0, movementLocked: false, world: world, now: now)
+                }
+                _ = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now + dt)
+                now += dt
+                let stopX = predictor.x
+                let stopZ = predictor.z
+                // Server settles lag ft behind the stop point and stays there for 1 s of ticks.
+                let settledX = strafe ? stopX : stopX - lag
+                let settledZ = strafe ? stopZ - lag : stopZ
+                let end = now + 1.0
+                while now < end {
+                    now += dt
+                    if now >= nextTick {
+                        tick += 1
+                        predictor.ingestServer(x: settledX, z: settledZ, movementLocked: false, now: now, tick: tick)
+                        nextTick += tickDt
+                    }
+                    let m = predictor.step(dt: dt, moveX: 0, moveZ: 0, facing: 0, movementLocked: false, world: world, now: now)
+                    XCTAssertEqual(m.x, stopX, accuracy: 1e-6, "Stop moved x (lag \(lag), strafe \(strafe))")
+                    XCTAssertEqual(m.z, stopZ, accuracy: 1e-6, "Stop moved z (lag \(lag), strafe \(strafe))")
+                    XCTAssertFalse(m.isMoving)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testPredictionSpeedMatchesServerAndFallsBackToTwelve() throws {
+        let session = RaidSession(playerName: "Nilgirian", logStore: RaidLogStore())
+        defer { session.shutdown() }
+        let cases: [(String, Double)] = [("", 12.0), ("\"walk_speed_ft_s\": 12.0,", 12.0), ("\"walk_speed_ft_s\": 18.0,", 18.0), ("\"walk_speed_ft_s\": 0,", 12.0), ("\"walk_speed_ft_s\": -3,", 12.0)]
+        for (field, expected) in cases {
+            let json = """
+            {"type":"raid_init","raid_id":"raid-speed","room_id":1202,"self_id":"player-1","initiator_id":"player-1",
+             "map":{"length":1000,"width":500,"height_cap":50},"start":{"x":100,"z":250},"tick_hz":25, FIELD
+             "entities":[
+               {"id":"player-1","kind":"player","label":"Nilgirian","x":100,"y":0,"z":250,"facing":0,"radius":2,"height":6,"model_id":"player_human","anim_state":"idle","flags":[],"hp":100,"max_hp":100}
+             ]}
+            """.replacingOccurrences(of: "FIELD", with: field)
+            session.receiveInboundForTesting(try RaidWire.decodeInbound(json))
+            let world = session.world
+            XCTAssertEqual(world.walkSpeed, expected, accuracy: 1e-9)
+            XCTAssertEqual(world.predictionTolerance, expected * 0.25, accuracy: 1e-9)
+            for (mx, mz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                let predictor = RaidLocalMovePredictor()
+                predictor.ingestServer(x: 100, z: 250, movementLocked: false, now: 0, tick: 0)
+                var m = predictor.currentMotion
+                for tick in 1...25 {
+                    // Server and client advance together at the advertised speed.
+                    let now = Double(tick) * 0.04
+                    m = predictor.step(dt: 0.04, moveX: mx, moveZ: mz, facing: 0, movementLocked: false, world: world, now: now)
+                    predictor.ingestServer(x: 100 + mx * expected * now, z: 250 + mz * expected * now, movementLocked: false, now: now, tick: tick)
+                }
+                XCTAssertEqual(m.x, 100 + mx * expected, accuracy: 1e-6)
+                XCTAssertEqual(m.z, 250 + mz * expected, accuracy: 1e-6)
+                XCTAssertEqual(m.speed, expected, accuracy: 1e-6)
+            }
+            let smoother = RaidEntityMotionSmoother()
+            smoother.ingest(id: "p2", x: 100, z: 250, facing: 0, now: 0, tickInterval: 0.04, interpolate: true)
+            let fallback = smoother.sample(id: "p2", fallbackX: 100, fallbackZ: 250, animState: .walk, isFallen: false, now: 0.5, tickInterval: 0.04, interpolate: true, referenceSpeed: world.walkSpeed)
+            XCTAssertEqual(fallback.speed, expected, accuracy: 1e-6)
+        }
+        XCTAssertEqual(RaidCharacterAnimator.referenceWalkSpeed, 12.0, accuracy: 1e-9)
+        XCTAssertEqual(RaidWorld.room1202Sandbox(playerName: "Sin").predictionTolerance, 3.0, accuracy: 1e-9)
+    }
+
+    func testStopNeverSlidesBackWithRealisticNetworkLatency() {
+        let world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        // 100 Hz frames; server ticks every 40 ms. RTT 0, 80, 160 ms.
+        for oneWayFrames in [0, 4, 8] {
+            for (mx, mz) in [(1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                let predictor = RaidLocalMovePredictor()
+                predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0, tick: 0)
+                var serverDistance = 0.0
+                var history: [Double] = []
+                let stopFrame = 100
+                var stopX = 0.0, stopZ = 0.0
+                var tick = 0
+                var maxLeadSeen = 0.0
+                for frame in 1...260 {
+                    let moving = frame <= stopFrame
+                    let now = Double(frame) * 0.01
+                    // Server receives input after one-way latency.
+                    let serverMoving = frame - oneWayFrames > 0 && frame - oneWayFrames <= stopFrame
+                    if serverMoving { serverDistance += 12.0 * 0.01 }
+                    history.append(serverDistance)
+                    if frame % 4 == 0 {
+                        tick += 1
+                        let delayed = frame - oneWayFrames > 0 ? history[frame - oneWayFrames - 1] : 0
+                        predictor.ingestServer(x: player.x + mx * delayed, z: player.z + mz * delayed, movementLocked: false, now: now, tick: tick)
+                    }
+                    let m = predictor.step(dt: 0.01, moveX: moving ? mx : 0, moveZ: moving ? mz : 0, facing: 0, movementLocked: false, world: world, now: now)
+                    if frame == stopFrame {
+                        stopX = m.x
+                        stopZ = m.z
+                        XCTAssertEqual((stopX - player.x) * mx + (stopZ - player.z) * mz, 12.0, accuracy: 0.15)
+                    } else if frame > stopFrame {
+                        XCTAssertEqual(m.x, stopX, accuracy: 1e-6)
+                        XCTAssertEqual(m.z, stopZ, accuracy: 1e-6)
+                    }
+                    maxLeadSeen = max(maxLeadSeen, (m.x - player.x) * mx + (m.z - player.z) * mz - serverDistance)
+                }
+                XCTAssertLessThanOrEqual(maxLeadSeen, 3.0 + 1e-6)
+            }
+        }
     }
 }
