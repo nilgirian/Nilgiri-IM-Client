@@ -632,6 +632,7 @@ final class RaidSession: ObservableObject {
                 aoeVisual: nil,
                 attackFlashUntil: [:]
             )
+            world.walkSpeed = RaidMath.resolvedWalkSpeed(message.walkSpeed)
             status = "Live · room \(message.roomId)"
             steerFacing = world.selfPlayer?.facing ?? 0
             awaitingRaidInit = false

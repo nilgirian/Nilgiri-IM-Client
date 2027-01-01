@@ -278,6 +278,7 @@ struct RaidInitMessage: Codable, Equatable {
     var start: RaidPointDTO
     var tickHz: Double
     var entities: [RaidEntityDTO]
+    var walkSpeed: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case type, map, start, entities
@@ -286,6 +287,7 @@ struct RaidInitMessage: Codable, Equatable {
         case selfId = "self_id"
         case initiatorId = "initiator_id"
         case tickHz = "tick_hz"
+        case walkSpeed = "walk_speed_ft_s"
     }
 }
 
