@@ -766,4 +766,78 @@ final class RaidCharacterAnimationTests: XCTestCase {
         XCTAssertEqual(session.world.meleeSerial["player-1"], 3)
         XCTAssertEqual(session.world.meleeSerial["mob-1"], 2)
     }
+
+    func testLocalPredictorMovesContinuouslyAcrossNetworkStallWithoutStopping() {
+        let world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        let predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0)
+
+        let renderDt = 1.0 / 60.0
+        var prevX = player.x
+        // Hold forward for 0.40s while ZERO server ticks arrive (400ms network stall).
+        for frame in 1...24 {
+            let now = Double(frame) * renderDt
+            let motion = predictor.step(
+                dt: renderDt, moveX: 1, moveZ: 0, facing: 0,
+                movementLocked: false, world: world, now: now
+            )
+            XCTAssertGreaterThan(motion.x, prevX + 0.05, "Expected continuous forward motion at frame \(frame)")
+            XCTAssertTrue(motion.isMoving)
+            XCTAssertEqual(motion.speed, RaidMath.walkSpeed, accuracy: 1.0)
+            prevX = motion.x
+        }
+        // Burst of server ticks catches up ~0.8 ft behind the player.
+        predictor.ingestServer(x: prevX - 0.8, z: player.z, movementLocked: false, now: 0.40)
+        let afterBurst = predictor.step(
+            dt: renderDt, moveX: 1, moveZ: 0, facing: 0,
+            movementLocked: false, world: world, now: 0.40 + renderDt
+        )
+        XCTAssertGreaterThan(afterBurst.x, prevX, "Burst catchup must not lurch backward")
+        XCTAssertTrue(afterBurst.isMoving)
+    }
+
+    func testLocalPredictorStopsCleanlyAndSnapsOnLockOrTeleport() {
+        let world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        let predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0)
+
+        let renderDt = 1.0 / 60.0
+        var now = 0.0
+        for frame in 1...12 {
+            now = Double(frame) * renderDt
+            _ = predictor.step(
+                dt: renderDt, moveX: 1, moveZ: 0, facing: 0,
+                movementLocked: false, world: world, now: now
+            )
+        }
+        let stopX = predictor.x
+        // Release input while server is still 0.6 ft behind and catching up: no backward rubberband.
+        predictor.ingestServer(x: stopX - 0.6, z: player.z, movementLocked: false, now: now)
+        let justStopped = predictor.step(
+            dt: renderDt, moveX: 0, moveZ: 0, facing: 0,
+            movementLocked: false, world: world, now: now + renderDt
+        )
+        XCTAssertFalse(justStopped.isMoving)
+        XCTAssertEqual(justStopped.x, stopX, accuracy: 1e-6)
+
+        // Teleport (>= 20 ft) and movementLocked snap immediately.
+        predictor.ingestServer(x: stopX + 30, z: player.z, movementLocked: false, now: now + 0.5)
+        XCTAssertEqual(predictor.x, stopX + 30, accuracy: 1e-6)
+
+        predictor.ingestServer(x: 10, z: 250, movementLocked: true, now: now + 0.6)
+        XCTAssertEqual(predictor.x, 10, accuracy: 1e-6)
+    }
+
+    func testRemoteSmootherExtrapolatesAcrossBriefJitterGapWithoutStalling() {
+        let smoother = RaidEntityMotionSmoother()
+        let tickInterval = 1.0 / 25.0
+        smoother.ingest(id: "m1", x: 100, z: 250, facing: 0, now: 0, tickInterval: tickInterval, interpolate: true)
+        smoother.ingest(id: "m1", x: 100.4, z: 250, facing: 0, now: 0.04, tickInterval: tickInterval, interpolate: true)
+        let at50ms = smoother.sample(id: "m1", fallbackX: 100.4, fallbackZ: 250, animState: .walk, isFallen: false, now: 0.09, tickInterval: tickInterval, interpolate: true)
+        let at70ms = smoother.sample(id: "m1", fallbackX: 100.4, fallbackZ: 250, animState: .walk, isFallen: false, now: 0.11, tickInterval: tickInterval, interpolate: true)
+        XCTAssertGreaterThan(at70ms.x, at50ms.x + 0.05)
+        XCTAssertTrue(at70ms.isMoving)
+    }
 }

@@ -31,6 +31,10 @@ final class RaidSceneController: NSObject {
     /// Displayed model height in game units, for nameplates.
     private var characterHeights: [String: Float] = [:]
     private let motionSmoother = RaidEntityMotionSmoother()
+    private let localPredictor = RaidLocalMovePredictor()
+    private var lastLiveFrameAt: TimeInterval?
+    struct LocalMoveInput { var dx: Double; var dz: Double; var facing: Double }
+    var localMoveProvider: (() -> LocalMoveInput)?
     private var latestWorld: RaidWorld?
     private var lastAnimationTime: [String: TimeInterval] = [:]
     /// True once a non-empty world frame has been applied; newly appearing corpses after that play their fall animation.
@@ -102,26 +106,37 @@ final class RaidSceneController: NSObject {
                 worldRoot.addChildNode(node)
             }
             refreshCharacterModel(node: node, entity: entity)
-            motionSmoother.ingest(
-                id: entity.id,
-                x: entity.x,
-                z: entity.z,
-                facing: entity.facing,
-                now: now,
-                tickInterval: tickInterval,
-                interpolate: interpolate
-            )
-            let motion = motionSmoother.sample(
-                id: entity.id,
-                fallbackX: entity.x,
-                fallbackZ: entity.z,
-                animState: entity.animState,
-                isFallen: entity.isFallen,
-                now: now,
-                tickInterval: tickInterval,
-                interpolate: interpolate
-            )
-            update(node: node, entity: entity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
+            let isLocalLive = interpolate && entity.id == world.selfId
+            let motion: RaidSmoothedMotion
+            var renderEntity = entity
+            if isLocalLive {
+                localPredictor.ingestServer(x: entity.x, z: entity.z, movementLocked: entity.movementLocked, now: now)
+                motion = localPredictor.currentMotion
+                if let input = localMoveProvider?() {
+                    renderEntity.facing = input.facing
+                }
+            } else {
+                motionSmoother.ingest(
+                    id: entity.id,
+                    x: entity.x,
+                    z: entity.z,
+                    facing: entity.facing,
+                    now: now,
+                    tickInterval: tickInterval,
+                    interpolate: interpolate
+                )
+                motion = motionSmoother.sample(
+                    id: entity.id,
+                    fallbackX: entity.x,
+                    fallbackZ: entity.z,
+                    animState: entity.animState,
+                    isFallen: entity.isFallen,
+                    now: now,
+                    tickInterval: tickInterval,
+                    interpolate: interpolate
+                )
+            }
+            update(node: node, entity: renderEntity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
         }
         for (id, node) in entityNodes where seen.contains(id) == false {
             node.removeFromParentNode()
@@ -145,20 +160,38 @@ final class RaidSceneController: NSObject {
     /// Advances live-mode position interpolation and character animation at 60 Hz between 25 Hz server ticks.
     func renderLiveFrame(now: TimeInterval = Date().timeIntervalSince1970) {
         guard playMode == .live, let world = latestWorld else { return }
+        let dt = lastLiveFrameAt.map { min(max(now - $0, 0), 0.1) } ?? (1.0 / 60.0)
+        lastLiveFrameAt = now
         let tickInterval = 1.0 / max(world.tickHz, 1.0)
         for entity in world.entities {
             guard let node = entityNodes[entity.id] else { continue }
-            let motion = motionSmoother.sample(
-                id: entity.id,
-                fallbackX: entity.x,
-                fallbackZ: entity.z,
-                animState: entity.animState,
-                isFallen: entity.isFallen,
-                now: now,
-                tickInterval: tickInterval,
-                interpolate: true
-            )
-            update(node: node, entity: entity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
+            var renderEntity = entity
+            let motion: RaidSmoothedMotion
+            if entity.id == world.selfId {
+                let input = localMoveProvider?() ?? LocalMoveInput(dx: 0, dz: 0, facing: entity.facing)
+                renderEntity.facing = input.facing
+                motion = localPredictor.step(
+                    dt: dt,
+                    moveX: input.dx,
+                    moveZ: input.dz,
+                    facing: input.facing,
+                    movementLocked: entity.movementLocked,
+                    world: world,
+                    now: now
+                )
+            } else {
+                motion = motionSmoother.sample(
+                    id: entity.id,
+                    fallbackX: entity.x,
+                    fallbackZ: entity.z,
+                    animState: entity.animState,
+                    isFallen: entity.isFallen,
+                    now: now,
+                    tickInterval: tickInterval,
+                    interpolate: true
+                )
+            }
+            update(node: node, entity: renderEntity, motion: motion, now: now, flashing: world.isAttackFlashing(entity.id, now: now))
         }
         updateTargetAndAoeRings(world: world, now: now, tickInterval: tickInterval, interpolate: true)
         updateCamera(world: world, now: now, tickInterval: tickInterval, interpolate: true)
@@ -1310,16 +1343,24 @@ final class RaidSceneController: NSObject {
 
     private func updateCamera(world: RaidWorld, now: TimeInterval, tickInterval: TimeInterval, interpolate: Bool) {
         guard let player = world.selfPlayer else { return }
-        let motion = motionSmoother.sample(
-            id: player.id,
-            fallbackX: player.x,
-            fallbackZ: player.z,
-            animState: player.animState,
-            isFallen: player.isFallen,
-            now: now,
-            tickInterval: tickInterval,
-            interpolate: interpolate
-        )
+        let motion: RaidSmoothedMotion
+        let playerFacing: Double
+        if interpolate && localPredictor.isInitialized {
+            motion = localPredictor.currentMotion
+            playerFacing = localMoveProvider?().facing ?? player.facing
+        } else {
+            motion = motionSmoother.sample(
+                id: player.id,
+                fallbackX: player.x,
+                fallbackZ: player.z,
+                animState: player.animState,
+                isFallen: player.isFallen,
+                now: now,
+                tickInterval: tickInterval,
+                interpolate: interpolate
+            )
+            playerFacing = player.facing
+        }
         let px = Float(motion.x)
         let pz = Float(motion.z)
         cameraNode.camera?.projectionDirection = .horizontal
@@ -1331,7 +1372,7 @@ final class RaidSceneController: NSObject {
             let look = RaidMath.firstPersonLookTarget(
                 playerX: motion.x,
                 playerZ: motion.z,
-                playerFacing: player.facing,
+                playerFacing: playerFacing,
                 orbitYaw: Double(orbitYaw),
                 pitch: Double(orbitPitch),
                 eyeHeight: eyeHeight
@@ -1348,7 +1389,7 @@ final class RaidSceneController: NSObject {
         let pose = RaidMath.thirdPersonCameraPose(
             playerX: motion.x,
             playerZ: motion.z,
-            playerFacing: player.facing,
+            playerFacing: playerFacing,
             orbitYaw: Double(orbitYaw),
             elevation: Double(orbitPitch),
             zoom: Double(zoom)
