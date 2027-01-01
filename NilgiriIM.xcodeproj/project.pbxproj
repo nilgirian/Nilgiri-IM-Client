@@ -10,6 +10,7 @@
 		A100000000000000000000D1 /* RaidCharacterAssets.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000E1 /* RaidCharacterAssets.swift */; };
 		A100000000000000000000D2 /* RaidCharacterAnimator.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000E2 /* RaidCharacterAnimator.swift */; };
 		A100000000000000000000D3 /* Characters in Resources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000E3 /* Characters */; };
+		A100000000000000000000F5 /* RaidBannerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000F6 /* RaidBannerTests.swift */; };
 		A100000000000000000000F3 /* RaidMacControlsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000F4 /* RaidMacControlsTests.swift */; };
 		A100000000000000000000D4 /* RaidCharacterAnimationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000E4 /* RaidCharacterAnimationTests.swift */; };
 		A10000000000000000000001 /* NilgiriIMApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000011 /* NilgiriIMApp.swift */; };
@@ -45,6 +46,7 @@
 		A100000000000000000000E1 /* RaidCharacterAssets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidCharacterAssets.swift; sourceTree = "<group>"; };
 		A100000000000000000000E2 /* RaidCharacterAnimator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidCharacterAnimator.swift; sourceTree = "<group>"; };
 		A100000000000000000000E3 /* Characters */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Characters; path = Resources/Raid/Characters; sourceTree = "<group>"; };
+		A100000000000000000000F6 /* RaidBannerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidBannerTests.swift; sourceTree = "<group>"; };
 		A100000000000000000000F4 /* RaidMacControlsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidMacControlsTests.swift; sourceTree = "<group>"; };
 		A100000000000000000000E4 /* RaidCharacterAnimationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RaidCharacterAnimationTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000010 /* NilgiriIM.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NilgiriIM.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -160,6 +162,7 @@
 				A100000000000000000000C2 /* RaidBlueprintTests.swift */,
 				A100000000000000000000C3 /* RaidProtocolTests.swift */,
 				A100000000000000000000E4 /* RaidCharacterAnimationTests.swift */,
+				A100000000000000000000F6 /* RaidBannerTests.swift */,
 				A100000000000000000000F4 /* RaidMacControlsTests.swift */,
 			);
 			path = NilgiriIMTests;
@@ -285,6 +288,7 @@
 				A100000000000000000000B2 /* RaidBlueprintTests.swift in Sources */,
 				A100000000000000000000B3 /* RaidProtocolTests.swift in Sources */,
 				A100000000000000000000D4 /* RaidCharacterAnimationTests.swift in Sources */,
+				A100000000000000000000F5 /* RaidBannerTests.swift in Sources */,
 				A100000000000000000000F3 /* RaidMacControlsTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

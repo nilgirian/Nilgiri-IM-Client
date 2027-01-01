@@ -15,6 +15,7 @@ final class RaidLaunchStore: ObservableObject {
     private var consumedHandoffs: Set<String> = []
 
     func open() {
+        RaidBannerLedger.shared.setRaidPresented(true)
         Self.logStore.clear()
         handoff = nil
         presentationID = "sandbox"
@@ -32,6 +33,7 @@ final class RaidLaunchStore: ObservableObject {
             return false
         }
         consumedHandoffs.insert(key)
+        RaidBannerLedger.shared.setRaidPresented(true)
         Self.logStore.clear(ifDifferentFrom: payload.raidId)
         self.connectedIMHost = connectedIMHost
         handoff = payload
@@ -42,6 +44,7 @@ final class RaidLaunchStore: ObservableObject {
     }
 
     func close() {
+        RaidBannerLedger.shared.setRaidPresented(false)
         let closingID = presentationID
         presented = false
         handoff = nil
@@ -184,6 +187,10 @@ struct RaidView: View {
                     },
                     flushTrailingEdge: true
                 )
+            }
+            .overlay {
+                // Nilgiri-Raid #26: death / XP / level banners, same styling as chat.
+                RaidBannerOverlay(raid: raid)
             }
             .overlay(alignment: .topLeading) {
                 RaidCompass(needleRadians: compassNeedleRadians)
@@ -803,3 +810,94 @@ final class RaidDPadView: UIView {
     }
 }
 
+
+/// Nilgiri-Raid #26. YOU ARE DEAD! (red) and +N XP! / LEVEL! (yellow)
+/// over the 3D raid, reusing the chat DeathFlash / AwardFlash styling and
+/// timing: held two seconds, then faded over 0.8 s; awards play one at a time.
+/// Never takes taps. Ids already current when the view appears (a recreated
+/// raid view) are not replayed.
+private struct RaidBannerOverlay: View {
+    @ObservedObject var raid: RaidSession
+    @State private var deathShown = false
+    @State private var deathOpacity = 0.0
+    @State private var deathTask: Task<Void, Never>?
+    @State private var awardShown = false
+    @State private var awardOpacity = 0.0
+    @State private var awardText = ""
+    @State private var awardQueue: [String] = []
+    @State private var awardPlaying = false
+    @State private var awardGeneration = 0
+    @State private var awardTask: Task<Void, Never>?
+    @State private var seenDeath = 0
+    @State private var seenPulse = 0
+
+    var body: some View {
+        ZStack {
+            if deathShown {
+                DeathFlash(opacity: deathOpacity)
+            }
+            if awardShown {
+                AwardFlash(message: awardText, opacity: awardOpacity)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .onAppear {
+            seenDeath = raid.deathBannerID
+            seenPulse = raid.progressPulse?.id ?? 0
+        }
+        .onChange(of: raid.deathBannerID) { _, id in
+            guard id > seenDeath else { return }
+            seenDeath = id
+            playDeath()
+        }
+        .onChange(of: raid.progressPulse) { _, pulse in
+            guard let pulse, pulse.id > seenPulse else { return }
+            seenPulse = pulse.id
+            awardQueue.append(contentsOf: pulse.messages)
+            playAwards()
+        }
+        .onDisappear {
+            deathTask?.cancel()
+            awardTask?.cancel()
+            awardGeneration += 1
+        }
+    }
+
+    private func playDeath() {
+        deathTask?.cancel()
+        deathShown = true
+        withAnimation(.none) { deathOpacity = 1 }
+        deathTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard Task.isCancelled == false else { return }
+            withAnimation(.easeOut(duration: 0.8)) { deathOpacity = 0 }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard Task.isCancelled == false else { return }
+            deathShown = false
+        }
+    }
+
+    private func playAwards() {
+        guard awardPlaying == false, awardQueue.isEmpty == false else { return }
+        awardPlaying = true
+        awardGeneration += 1
+        let generation = awardGeneration
+        awardTask = Task { @MainActor in
+            while Task.isCancelled == false, generation == awardGeneration, awardQueue.isEmpty == false {
+                awardText = awardQueue.removeFirst()
+                awardShown = true
+                withAnimation(.none) { awardOpacity = 1 }
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled || generation != awardGeneration { return }
+                withAnimation(.easeOut(duration: 0.8)) { awardOpacity = 0 }
+                try? await Task.sleep(for: .milliseconds(800))
+                if Task.isCancelled || generation != awardGeneration { return }
+            }
+            guard generation == awardGeneration else { return }
+            awardPlaying = false
+            awardShown = false
+            awardOpacity = 0
+        }
+    }
+}

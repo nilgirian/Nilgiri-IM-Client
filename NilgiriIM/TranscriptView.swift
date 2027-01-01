@@ -3334,7 +3334,7 @@ private struct CommandLineField: UIViewRepresentable {
 
 /// Death sentence, horizontally centered in the middle of the top two-thirds.
 /// The red is translucent so the log shows through, and the flash does not take taps.
-private struct DeathFlash: View {
+struct DeathFlash: View {
     @ObservedObject private var matrixMode = MatrixMode.shared
     var opacity: Double
 
@@ -3363,7 +3363,7 @@ private struct DeathFlash: View {
 
 /// `+87 XP!` or `LEVEL!`. Matches `DeathFlash` except the color is yellow.
 /// The flash does not take taps.
-private struct AwardFlash: View {
+struct AwardFlash: View {
     @ObservedObject private var matrixMode = MatrixMode.shared
     var message: String
     var opacity: Double

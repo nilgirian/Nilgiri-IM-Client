@@ -3228,7 +3228,10 @@ final class IMSession: ObservableObject {
                 }
                 noteLiveDeathAdopted()
                 if live {
-                    liveDeathInBatch = true
+                    // Nilgiri-Raid #26: already flashed in the 3D raid view.
+                    if RaidBannerLedger.shared.suppressIMDeath(line.text) == false {
+                        liveDeathInBatch = true
+                    }
                 }
             } else {
                 // The counts sitting with this sentence are the old death.
@@ -3237,7 +3240,8 @@ final class IMSession: ObservableObject {
             }
             return
         }
-        if live, adoptDeath, prompt?.isDead == true {
+        if live, adoptDeath, prompt?.isDead == true,
+           RaidBannerLedger.shared.suppressIMPromptDeath() == false {
             liveDeathInBatch = true
         }
     }
@@ -3254,7 +3258,8 @@ final class IMSession: ObservableObject {
     /// A replaced buffer passes `live: false`, so history does not flash.
     private func noteProgress(_ text: String, live: Bool) {
         guard live else { return }
-        liveProgress.append(contentsOf: HMVPrompt.progressBanners(in: text))
+        // Nilgiri-Raid #26: skip awards already flashed in the 3D raid view.
+        liveProgress.append(contentsOf: RaidBannerLedger.shared.filterIMProgress(text))
     }
 
     private func commitProgress() {

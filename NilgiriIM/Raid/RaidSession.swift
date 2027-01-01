@@ -90,6 +90,11 @@ final class RaidSession: ObservableObject {
     @Published var world: RaidWorld
     private static let maxLogLines = 50
     @Published var logLines: [String] = []
+    /// Nilgiri-Raid #26: increments when a death line reaches the raid log.
+    @Published private(set) var deathBannerID = 0
+    /// Nilgiri-Raid #26: `+N XP!` / `LEVEL!` batches from new raid log lines.
+    @Published private(set) var progressPulse: ProgressPulse?
+    private var progressSerial = 0
     /// Transient connection indicator; never stored in the message backlog.
     @Published private(set) var connectionStatus: String?
     private let logStore: RaidLogStore
@@ -939,12 +944,32 @@ final class RaidSession: ObservableObject {
             .filter { $0.trimmingCharacters(in: .whitespaces).isEmpty == false }
         guard parts.isEmpty == false else { return }
         logLines.append(contentsOf: parts)
+        noteBanners(parts)
         if logLines.count > Self.maxLogLines {
             logLines.removeFirst(logLines.count - Self.maxLogLines)
         }
         if attachedLog {
             logStore.save(logLines, owner: logOwner)
         }
+    }
+
+    /// Nilgiri-Raid #26: flash death / XP / level banners in the raid view as
+    /// the lines arrive, and record them so the IM text view does not flash
+    /// the same lines again later. Restored backlog lines do not come here.
+    private func noteBanners(_ parts: [String]) {
+        var awards: [String] = []
+        for part in parts {
+            for banner in RaidBannerLedger.shared.raidShows(part) {
+                if banner == "YOU ARE DEAD!" {
+                    deathBannerID += 1
+                } else {
+                    awards.append(banner)
+                }
+            }
+        }
+        guard awards.isEmpty == false else { return }
+        progressSerial += 1
+        progressPulse = ProgressPulse(id: progressSerial, messages: awards)
     }
 
     private func attachLog(raidId: String?) {
