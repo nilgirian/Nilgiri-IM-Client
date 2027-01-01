@@ -647,4 +647,123 @@ final class RaidCharacterAnimationTests: XCTestCase {
         for _ in 0..<90 { animator.update(walk(24.0), library: library) }
         XCTAssertEqual(animator.playbackRate, 3.0, accuracy: 0.01)
     }
+
+    func testMeleeSerialTriggersAttackClipOverIdleAndWalkAndRepeatsDuringCombat() throws {
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidSceneController.self))
+        let animator = RaidCharacterAnimator { _ in 0 }
+        let dt = 1.0 / 60.0
+        let meleeDuration = try XCTUnwrap(library.clip(.melee)?.duration)
+        XCTAssertGreaterThan(meleeDuration, 0.3)
+
+        // Seed initial idle frame.
+        animator.update(
+            RaidAnimationObservation(dt: dt, speed: 0, moveAngle: 0, isMoving: false, animState: .idle, isDead: false, hp: 100, meleeSerial: 0),
+            library: library
+        )
+        XCTAssertEqual(animator.current, .idle)
+
+        // First combat round: meleeSerial increments while server sets animState = .attack.
+        animator.update(
+            RaidAnimationObservation(dt: dt, speed: 0, moveAngle: 0, isMoving: false, animState: .attack, isDead: false, hp: 100, meleeSerial: 1),
+            library: library
+        )
+        XCTAssertEqual(animator.current, .melee)
+        XCTAssertTrue(animator.oneShotActive)
+
+        // Walk and idle observations must not override the active melee swing before it completes.
+        for _ in 0..<5 {
+            animator.update(
+                RaidAnimationObservation(dt: dt, speed: 12, moveAngle: 0, isMoving: true, animState: .walk, isDead: false, hp: 100, meleeSerial: 1),
+                library: library
+            )
+            XCTAssertEqual(animator.current, .melee)
+            XCTAssertTrue(animator.oneShotActive)
+        }
+        for _ in 0..<5 {
+            animator.update(
+                RaidAnimationObservation(dt: dt, speed: 0, moveAngle: 0, isMoving: false, animState: .idle, isDead: false, hp: 100, meleeSerial: 1),
+                library: library
+            )
+            XCTAssertEqual(animator.current, .melee)
+        }
+
+        // Advance past the clip duration while animState stays .attack: returns to idle between rounds.
+        for _ in 0..<180 {
+            animator.update(
+                RaidAnimationObservation(dt: dt, speed: 0, moveAngle: 0, isMoving: false, animState: .attack, isDead: false, hp: 100, meleeSerial: 1),
+                library: library
+            )
+        }
+        XCTAssertEqual(animator.current, .idle)
+        XCTAssertFalse(animator.oneShotActive)
+
+        // Second combat round: animState is STILL .attack, but meleeSerial increments -> plays melee again.
+        animator.update(
+            RaidAnimationObservation(dt: dt, speed: 0, moveAngle: 0, isMoving: false, animState: .attack, isDead: false, hp: 100, meleeSerial: 2),
+            library: library
+        )
+        XCTAssertEqual(animator.current, .melee)
+        XCTAssertTrue(animator.oneShotActive)
+        XCTAssertLessThan(animator.currentTime, 0.1)
+
+        // Death still overrides active melee swings and ignores further meleeSerial increments.
+        animator.update(
+            RaidAnimationObservation(dt: dt, speed: 0, moveAngle: 0, isMoving: false, animState: .death, isDead: true, hp: 0, meleeSerial: 3),
+            library: library
+        )
+        XCTAssertTrue(animator.dead)
+        XCTAssertTrue(RaidClip.deathVariants.contains(animator.current))
+    }
+
+    @MainActor
+    func testLiveCombatEventsIncrementMeleeAndCastSerialsForPlayersAndNPCs() throws {
+        let store = RaidLogStore()
+        let session = RaidSession(playerName: "Nilgirian", logStore: store)
+        defer { session.shutdown() }
+
+        let initJson = """
+        {"type":"raid_init","raid_id":"raid-fight-1","room_id":1202,"self_id":"player-1","initiator_id":"player-1",
+         "map":{"length":1000,"width":500,"height_cap":50},"start":{"x":0,"z":250},"tick_hz":25,
+         "entities":[
+           {"id":"player-1","kind":"player","label":"Nilgirian","x":10,"y":0,"z":250,"facing":0,"radius":2,"height":6,"model_id":"player_human","anim_state":"idle","flags":["initiator"],"hp":100,"max_hp":100},
+           {"id":"mob-1","kind":"mob","label":"a beastly fido","x":15,"y":0,"z":250,"facing":3.1416,"radius":2,"height":5,"model_id":"npc_fido","anim_state":"idle","flags":[],"hp":50,"max_hp":50}
+         ]}
+        """
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(initJson))
+        XCTAssertEqual(session.world.meleeSerial["player-1"] ?? 0, 0)
+        XCTAssertEqual(session.world.meleeSerial["mob-1"] ?? 0, 0)
+
+        // combat_hit and combat_miss events increment meleeSerial for both player and NPC.
+        let hitJson = #"{"type":"event","kind":"combat_hit","source_id":"player-1","target_id":"mob-1","damage":12,"hit":true}"#
+        let missJson = #"{"type":"event","kind":"combat_miss","source_id":"mob-1","target_id":"player-1","damage":0,"hit":false}"#
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(hitJson))
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(missJson))
+        XCTAssertEqual(session.world.meleeSerial["player-1"], 1)
+        XCTAssertEqual(session.world.meleeSerial["mob-1"], 1)
+
+        // Top-level combat_result frame also increments meleeSerial.
+        let combatResultJson = #"{"type":"combat_result","raid_id":"raid-fight-1","hits":[{"source_id":"player-1","target_id":"mob-1","damage":9,"hit":true}]}"#
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(combatResultJson))
+        XCTAssertEqual(session.world.meleeSerial["player-1"], 2)
+
+        // Spell events increment castSerial.
+        let spellJson = #"{"type":"event","kind":"spell","source_id":"player-1","spell":"bless"}"#
+        let aoeJson = #"{"type":"event","kind":"spell_aoe","source_id":"mob-1","spell":"fireball","radius":25,"hit_ids":["player-1"]}"#
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(spellJson))
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(aoeJson))
+        XCTAssertEqual(session.world.castSerial["player-1"], 1)
+        XCTAssertEqual(session.world.castSerial["mob-1"], 1)
+
+        // state_tick anim_state edge (including "melee" synonym) increments meleeSerial.
+        let tickJson = """
+        {"type":"state_tick","raid_id":"raid-fight-1","tick":2,"t":0.08,
+         "entities":[
+           {"id":"player-1","kind":"player","label":"Nilgirian","x":10,"y":0,"z":250,"facing":0,"radius":2,"height":6,"model_id":"player_human","anim_state":"attack","flags":["initiator"],"hp":100,"max_hp":100},
+           {"id":"mob-1","kind":"mob","label":"a beastly fido","x":15,"y":0,"z":250,"facing":3.1416,"radius":2,"height":5,"model_id":"npc_fido","anim_state":"melee","flags":[],"hp":50,"max_hp":50}
+         ]}
+        """
+        session.receiveInboundForTesting(try RaidWire.decodeInbound(tickJson))
+        XCTAssertEqual(session.world.meleeSerial["player-1"], 3)
+        XCTAssertEqual(session.world.meleeSerial["mob-1"], 2)
+    }
 }

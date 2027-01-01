@@ -20,6 +20,10 @@ struct RaidAnimationObservation {
     var naturalWalkSpeed: Double = RaidGait.paladinWalk
     /// Same for the strafe clips (average of left and right).
     var naturalStrafeSpeed: Double = RaidGait.paladinStrafe
+    /// Monotonic melee swing counter for this entity (from RaidWorld.meleeSerial).
+    var meleeSerial: Int = 0
+    /// Monotonic spell cast counter for this entity (from RaidWorld.castSerial).
+    var castSerial: Int = 0
 }
 
 /// Natural ground speeds (ft/s) of the in-place Mixamo locomotion clips at playback rate 1x.
@@ -106,6 +110,8 @@ final class RaidCharacterAnimator {
 
     private var lastAnimState: RaidAnimState?
     private var lastHp: Double?
+    private var lastMeleeSerial: Int = 0
+    private var lastCastSerial: Int = 0
     private var randomIndex: (Int) -> Int
 
     init(randomIndex: @escaping (Int) -> Int = { Int.random(in: 0..<$0) }) {
@@ -162,17 +168,21 @@ final class RaidCharacterAnimator {
     func update(_ observation: RaidAnimationObservation, library: RaidCharacterLibrary) {
         let dt = max(0, observation.dt)
 
-        // Detect events from state edges.
+        // Detect events from monotonic serials (every combat round) and state edges.
+        let firstUpdate = lastAnimState == nil
         let enteredAttack = observation.animState == .attack && lastAnimState != .attack
         let enteredCast = observation.animState == .cast && lastAnimState != .cast
+        let triggeredMelee = firstUpdate == false && (observation.meleeSerial > lastMeleeSerial || enteredAttack)
+        let triggeredCast = firstUpdate == false && (observation.castSerial > lastCastSerial || enteredCast)
         let damaged: Bool
         if let hp = observation.hp, let last = lastHp {
             damaged = hp < last - 1e-6
         } else {
             damaged = false
         }
-        let firstUpdate = lastAnimState == nil
         lastAnimState = observation.animState
+        lastMeleeSerial = observation.meleeSerial
+        lastCastSerial = observation.castSerial
         if let hp = observation.hp { lastHp = hp }
 
         if observation.isDead {
@@ -198,13 +208,12 @@ final class RaidCharacterAnimator {
                 switchTo(.idle)
             }
             if firstUpdate == false {
-                if enteredAttack {
+                if triggeredMelee {
                     startOneShot(pick(RaidClip.meleeVariants))
-                } else if enteredCast {
+                } else if triggeredCast {
                     startOneShot(.spellCast)
-                }
-                // A hit interrupts swings only if it is not the killing blow (handled above).
-                if damaged {
+                } else if damaged {
+                    // A hit interrupts swings only when it is not the killing blow (handled above) or the swing's own frame.
                     startOneShot(pick(RaidClip.hitVariants))
                 }
             }
