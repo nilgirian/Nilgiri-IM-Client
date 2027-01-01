@@ -136,7 +136,7 @@ struct RaidEntityDTO: Codable, Equatable {
             radius: radius,
             height: RaidMath.clampColliderHeight(height),
             modelId: modelId,
-            animState: RaidAnimState(rawValue: animState) ?? .idle,
+            animState: Self.parseAnimState(animState),
             flags: flags,
             hp: hp,
             maxHp: maxHp,
@@ -147,6 +147,19 @@ struct RaidEntityDTO: Codable, Equatable {
             vnum: vnum,
             sex: sex
         )
+    }
+
+    private static func parseAnimState(_ raw: String) -> RaidAnimState {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let exact = RaidAnimState(rawValue: normalized) {
+            return exact
+        }
+        switch normalized {
+        case "melee", "fight", "fighting":
+            return .attack
+        default:
+            return .idle
+        }
     }
 
     static func from(_ entity: RaidEntity) -> RaidEntityDTO {
@@ -364,6 +377,96 @@ struct RaidPongMessage: Codable, Equatable {
     var t: Double?
 }
 
+struct RaidHitDTO: Codable, Equatable {
+    var sourceId: String?
+    var targetId: String?
+    var damage: Double?
+    var hit: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case sourceId = "source_id"
+        case targetId = "target_id"
+        case damage, hit
+    }
+}
+
+struct RaidCombatResultMessage: Codable, Equatable {
+    var type: String = "combat_result"
+    var raidId: String?
+    var hits: [RaidHitDTO] = []
+    var deaths: [String] = []
+    var message: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, hits, deaths, message
+        case raidId = "raid_id"
+    }
+
+    init(type: String = "combat_result", raidId: String? = nil, hits: [RaidHitDTO] = [], deaths: [String] = [], message: String? = nil) {
+        self.type = type
+        self.raidId = raidId
+        self.hits = hits
+        self.deaths = deaths
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "combat_result"
+        raidId = try container.decodeIfPresent(String.self, forKey: .raidId)
+        hits = try container.decodeIfPresent([RaidHitDTO].self, forKey: .hits) ?? []
+        deaths = try container.decodeIfPresent([String].self, forKey: .deaths) ?? []
+        message = try container.decodeIfPresent(String.self, forKey: .message)
+    }
+}
+
+struct RaidSpellResultMessage: Codable, Equatable {
+    var type: String = "spell_result"
+    var raidId: String?
+    var spell: String?
+    var sourceId: String?
+    var targetIds: [String] = []
+    var message: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, spell, message
+        case raidId = "raid_id"
+        case sourceId = "source_id"
+        case targetIds = "target_ids"
+    }
+
+    init(type: String = "spell_result", raidId: String? = nil, spell: String? = nil, sourceId: String? = nil, targetIds: [String] = [], message: String? = nil) {
+        self.type = type
+        self.raidId = raidId
+        self.spell = spell
+        self.sourceId = sourceId
+        self.targetIds = targetIds
+        self.message = message
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "spell_result"
+        raidId = try container.decodeIfPresent(String.self, forKey: .raidId)
+        spell = try container.decodeIfPresent(String.self, forKey: .spell)
+        sourceId = try container.decodeIfPresent(String.self, forKey: .sourceId)
+        targetIds = try container.decodeIfPresent([String].self, forKey: .targetIds) ?? []
+        message = try container.decodeIfPresent(String.self, forKey: .message)
+    }
+}
+
+struct RaidCommandResultMessage: Codable, Equatable {
+    var type: String = "command_result"
+    var raidId: String?
+    var ok: Bool?
+    var text: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type, ok, text
+        case raidId = "raid_id"
+    }
+}
+
 enum RaidInbound: Equatable {
     case raidInit(RaidInitMessage)
     case stateTick(RaidStateTickMessage)
@@ -371,6 +474,9 @@ enum RaidInbound: Equatable {
     case text(RaidTextMessage)
     case raidEnd(RaidEndMessage)
     case pong(RaidPongMessage)
+    case combatResult(RaidCombatResultMessage)
+    case spellResult(RaidSpellResultMessage)
+    case commandResult(RaidCommandResultMessage)
 }
 
 enum RaidProtocolError: Error, Equatable {
@@ -429,6 +535,12 @@ enum RaidWire {
             return .raidEnd(try decoder.decode(RaidEndMessage.self, from: data))
         case "pong":
             return .pong(try decoder.decode(RaidPongMessage.self, from: data))
+        case "combat_result":
+            return .combatResult(try decoder.decode(RaidCombatResultMessage.self, from: data))
+        case "spell_result":
+            return .spellResult(try decoder.decode(RaidSpellResultMessage.self, from: data))
+        case "command_result":
+            return .commandResult(try decoder.decode(RaidCommandResultMessage.self, from: data))
         default:
             throw RaidProtocolError.unknownType(type)
         }

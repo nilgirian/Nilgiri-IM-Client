@@ -130,6 +130,10 @@ struct RaidWorld: Equatable {
     var aoeVisual: RaidAoEVisual?
     /// Attacker id → wall-clock time when the light-red nameplate flash ends.
     var attackFlashUntil: [String: TimeInterval] = [:]
+    /// Monotonic count of melee swings per entity, so renderers see every swing even when anim_state stays attack.
+    var meleeSerial: [String: Int] = [:]
+    /// Monotonic count of spell casts per entity.
+    var castSerial: [String: Int] = [:]
 
     /// Nameplate flash duration after another character hits the local player.
     static let attackFlashDuration: TimeInterval = 0.25
@@ -145,6 +149,14 @@ struct RaidWorld: Equatable {
     mutating func flashAttacker(_ id: String, now: TimeInterval) {
         guard id != selfId else { return }
         attackFlashUntil[id] = now + Self.attackFlashDuration
+    }
+
+    mutating func noteMelee(_ id: String) {
+        meleeSerial[id, default: 0] += 1
+    }
+
+    mutating func noteCast(_ id: String) {
+        castSerial[id, default: 0] += 1
     }
 
     mutating func expireAttackFlashes(now: TimeInterval) {

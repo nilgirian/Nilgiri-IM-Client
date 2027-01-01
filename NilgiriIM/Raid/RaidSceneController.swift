@@ -937,7 +937,9 @@ final class RaidSceneController: NSObject {
             hp: entity.hp,
             playDeathFromStart: playDeathFromStart,
             naturalWalkSpeed: RaidGait.naturalWalkSpeed(for: character.model, sizeMultiplier: multiplier),
-            naturalStrafeSpeed: RaidGait.naturalStrafeSpeed(for: character.model, sizeMultiplier: multiplier)
+            naturalStrafeSpeed: RaidGait.naturalStrafeSpeed(for: character.model, sizeMultiplier: multiplier),
+            meleeSerial: latestWorld?.meleeSerial[entity.id] ?? 0,
+            castSerial: latestWorld?.castSerial[entity.id] ?? 0
         )
         character.animator.update(observation, library: .shared)
         if let pose = character.animator.pose(library: .shared) {

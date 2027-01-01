@@ -619,6 +619,35 @@ final class RaidSession: ObservableObject {
             scheduleAutoReturn(reason: message.reason)
         case .pong:
             break
+        case .combatResult(let message):
+            let now = Date().timeIntervalSince1970
+            var noted: Set<String> = []
+            for hit in message.hits {
+                if let source = hit.sourceId, noted.insert(source).inserted {
+                    world.noteMelee(source)
+                }
+                if let source = hit.sourceId, hit.targetId == world.selfId {
+                    world.flashAttacker(source, now: now)
+                }
+            }
+            if let text = message.message {
+                appendLog(text)
+            }
+        case .spellResult(let message):
+            let now = Date().timeIntervalSince1970
+            if let source = message.sourceId {
+                world.noteCast(source)
+                if message.targetIds.contains(world.selfId) {
+                    world.flashAttacker(source, now: now)
+                }
+            }
+            if let text = message.message {
+                appendLog(text)
+            }
+        case .commandResult(let message):
+            if let text = message.text {
+                appendLog(text)
+            }
         }
     }
 
@@ -662,11 +691,14 @@ final class RaidSession: ObservableObject {
     ) {
         guard let player = world.selfPlayer else { return }
         let hpDropped = (previousSelfHp ?? player.hp ?? 0) > (player.hp ?? 0) + 1e-9
-        for entity in world.entities where entity.id != world.selfId {
+        for entity in world.entities {
             let prior = previous[entity.id]
             let enteredAttack = entity.animState == .attack && prior?.animState != .attack
             let enteredCast = entity.animState == .cast && prior?.animState != .cast
             guard enteredAttack || enteredCast else { continue }
+            if enteredAttack { world.noteMelee(entity.id) }
+            if enteredCast { world.noteCast(entity.id) }
+            guard entity.id != world.selfId else { continue }
             let facingSelf = RaidMath.isFacing(
                 fromX: entity.x, fromZ: entity.z, facing: entity.facing,
                 targetX: player.x, targetZ: player.z
@@ -678,6 +710,16 @@ final class RaidSession: ObservableObject {
             if facingSelf || inMelee || hpDropped {
                 world.flashAttacker(entity.id, now: now)
             }
+        }
+    }
+
+    /// Counts live swings/casts from events so animations fire on every combat round even while anim_state stays attack.
+    private func noteEventAction(_ event: RaidEventMessage) {
+        guard let source = event.sourceId else { return }
+        if event.kind == "spell_result" || event.spell != nil {
+            world.noteCast(source)
+        } else {
+            world.noteMelee(source)
         }
     }
 
@@ -694,12 +736,26 @@ final class RaidSession: ObservableObject {
     private func handleEvent(_ event: RaidEventMessage) {
         let now = Date().timeIntervalSince1970
         switch event.kind {
-        case "combat_result", "spell_result", "combat_hit":
+        case "combat_result", "spell_result", "combat_hit", "combat_miss":
+            noteEventAction(event)
+            if event.kind != "combat_miss" {
+                flashAttackerIfHittingSelf(event, now: now)
+            }
+            if let message = event.message {
+                appendLog(message)
+            }
+        case "spell":
+            if let sourceId = event.sourceId {
+                world.noteCast(sourceId)
+            }
             flashAttackerIfHittingSelf(event, now: now)
             if let message = event.message {
                 appendLog(message)
             }
         case "spell_aoe":
+            if let sourceId = event.sourceId {
+                world.noteCast(sourceId)
+            }
             flashAttackerIfHittingSelf(event, now: now)
             if let sourceId = event.sourceId, let source = world.entity(id: sourceId) {
                 world.aoeVisual = RaidAoEVisual(
