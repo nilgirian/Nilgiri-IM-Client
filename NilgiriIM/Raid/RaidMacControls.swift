@@ -111,6 +111,14 @@ struct RaidMacKeyState: Equatable {
     }
 }
 
+/// Sink for Mac keyboard movement axes. Conformed to by `RaidSession` and mockable in tests.
+@MainActor
+protocol RaidMacKeyboardSink: AnyObject {
+    func setMacKeyboardMove(padX: Double, padY: Double, strafe: Double)
+}
+
+extension RaidSession: RaidMacKeyboardSink {}
+
 /// Coordinates Mac keyboard input across `GCKeyboard` (source of truth for held
 /// keys), the raid's `UIViewController` responder, and `AppDelegate`'s responder
 /// chain fallback (which suppresses macOS unhandled-key beeps even if SwiftUI's
@@ -119,47 +127,67 @@ struct RaidMacKeyState: Equatable {
 final class RaidMacKeyboardRouter {
     static let shared = RaidMacKeyboardRouter()
 
-    private weak var activeSession: RaidSession?
+    private let isRunningOnMacProvider: () -> Bool
+    private let isApplicationActiveProvider: () -> Bool
+    private let gcKeyboardAxesProvider: () -> (padX: Double, padY: Double, strafe: Double)?
+
+    private weak var activeSession: RaidMacKeyboardSink?
     private weak var captureController: RaidMacKeyCaptureController?
+    private weak var editingRaidTextView: UIView?
     private var pressState = RaidMacKeyState()
-    private var textInputEditing = false
     private var lastPublishedAxes: (padX: Double, padY: Double, strafe: Double) = (0, 0, 0)
     private var observers: [NSObjectProtocol] = []
 
     var isActive: Bool {
-        RaidMacControls.isRunningOnMac && activeSession != nil
+        isRunningOnMacProvider() && activeSession != nil
     }
 
+    /// True only when a text input belonging to the raid presentation itself
+    /// (or a sheet presented over the raid) is currently first responder.
+    /// The chat input field underneath the raid cover in `TranscriptView` never
+    /// suppresses raid keys.
     var isTextInputFocused: Bool {
-        textInputEditing || Self.anyWindowHasTextInputFirstResponder()
+        if let view = editingRaidTextView {
+            if view.window != nil && view.isFirstResponder && isInRaidPresentation(view) {
+                return true
+            }
+            editingRaidTextView = nil
+        }
+        return raidPresentationHasTextInputFirstResponder()
     }
 
-    private init() {
+    init(
+        isRunningOnMac: @escaping () -> Bool = { RaidMacControls.isRunningOnMac },
+        isApplicationActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active },
+        gcKeyboardAxes: @escaping () -> (padX: Double, padY: Double, strafe: Double)? = {
+            GCKeyboard.coalesced?.keyboardInput.map { RaidMacKeyState.fromGCKeyboard($0).axes }
+        }
+    ) {
+        self.isRunningOnMacProvider = isRunningOnMac
+        self.isApplicationActiveProvider = isApplicationActive
+        self.gcKeyboardAxesProvider = gcKeyboardAxes
+
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: UITextField.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.textInputEditing = true
-                self?.releaseAllKeys()
-            }
-        })
-        observers.append(center.addObserver(forName: UITextView.textDidBeginEditingNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.textInputEditing = true
-                self?.releaseAllKeys()
-            }
-        })
-        observers.append(center.addObserver(forName: UITextField.textDidEndEditingNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.textInputEditing = false
-                self?.reclaimFirstResponderSoon()
-            }
-        })
-        observers.append(center.addObserver(forName: UITextView.textDidEndEditingNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.textInputEditing = false
-                self?.reclaimFirstResponderSoon()
-            }
-        })
+        for name in [
+            UITextField.textDidBeginEditingNotification,
+            UITextView.textDidBeginEditingNotification
+        ] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    self?.handleTextDidBeginEditing(note.object as? UIView)
+                }
+            })
+        }
+        for name in [
+            UITextField.textDidEndEditingNotification,
+            UITextView.textDidEndEditingNotification
+        ] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                MainActor.assumeIsolated {
+                    self?.handleTextDidEndEditing(note.object as? UIView)
+                }
+            })
+        }
         for name in [
             UIApplication.willResignActiveNotification,
             UIApplication.didEnterBackgroundNotification,
@@ -193,12 +221,23 @@ final class RaidMacKeyboardRouter {
         })
     }
 
-    func attach(session: RaidSession, controller: RaidMacKeyCaptureController) {
+    deinit {
+        let center = NotificationCenter.default
+        for observer in observers {
+            center.removeObserver(observer)
+        }
+    }
+
+    func attach(session: RaidMacKeyboardSink, controller: RaidMacKeyCaptureController) {
         if activeSession === session && captureController === controller {
             return
         }
+        if let previous = activeSession, previous !== session {
+            previous.setMacKeyboardMove(padX: 0, padY: 0, strafe: 0)
+        }
         activeSession = session
         captureController = controller
+        editingRaidTextView = nil
         pressState.clear()
         lastPublishedAxes = (0, 0, 0)
         // Wake GameController keyboard discovery right away.
@@ -208,6 +247,7 @@ final class RaidMacKeyboardRouter {
 
     func detach(controller: RaidMacKeyCaptureController) {
         guard captureController === controller else { return }
+        editingRaidTextView = nil
         releaseAllKeys()
         activeSession = nil
         captureController = nil
@@ -218,12 +258,11 @@ final class RaidMacKeyboardRouter {
     /// accurate across focus changes and can never get stuck.
     func pollForFrame() {
         guard isActive else { return }
-        if isTextInputFocused || UIApplication.shared.applicationState != .active {
+        if isTextInputFocused || !isApplicationActiveProvider() {
             publish(padX: 0, padY: 0, strafe: 0)
             return
         }
-        if let input = GCKeyboard.coalesced?.keyboardInput {
-            let axes = RaidMacKeyState.fromGCKeyboard(input).axes
+        if let axes = gcKeyboardAxesProvider() {
             publish(padX: axes.padX, padY: axes.padY, strafe: axes.strafe)
         } else {
             let axes = pressState.axes
@@ -286,6 +325,56 @@ final class RaidMacKeyboardRouter {
         }
     }
 
+    private func handleTextDidBeginEditing(_ view: UIView?) {
+        guard isActive, let view, isInRaidPresentation(view) else { return }
+        editingRaidTextView = view
+        releaseAllKeys()
+    }
+
+    private func handleTextDidEndEditing(_ view: UIView?) {
+        if let view, editingRaidTextView === view {
+            editingRaidTextView = nil
+        } else if view == nil {
+            editingRaidTextView = nil
+        }
+        guard isActive else { return }
+        reclaimFirstResponderSoon()
+    }
+
+    /// Walks up `parent` (not `presentingViewController`) to the root VC of the
+    /// raid `fullScreenCover`, excluding `TranscriptView` underneath it.
+    private var raidRootViewController: UIViewController? {
+        guard var vc: UIViewController = captureController else { return nil }
+        while let parent = vc.parent {
+            vc = parent
+        }
+        return vc
+    }
+
+    private func raidPresentationRootViews() -> [UIView] {
+        guard let root = raidRootViewController else { return [] }
+        var roots: [UIView] = []
+        if let rootView = root.viewIfLoaded {
+            roots.append(rootView)
+        }
+        var presented = root.presentedViewController
+        while let current = presented {
+            if let presentedView = current.viewIfLoaded {
+                roots.append(presentedView)
+            }
+            presented = current.presentedViewController
+        }
+        return roots
+    }
+
+    func isInRaidPresentation(_ view: UIView) -> Bool {
+        raidPresentationRootViews().contains { view.isDescendant(of: $0) }
+    }
+
+    private func raidPresentationHasTextInputFirstResponder() -> Bool {
+        raidPresentationRootViews().contains { Self.viewContainsTextInputFirstResponder($0) }
+    }
+
     private func publish(padX: Double, padY: Double, strafe: Double) {
         if lastPublishedAxes.padX == padX
             && lastPublishedAxes.padY == padY
@@ -294,18 +383,6 @@ final class RaidMacKeyboardRouter {
         }
         lastPublishedAxes = (padX, padY, strafe)
         activeSession?.setMacKeyboardMove(padX: padX, padY: padY, strafe: strafe)
-    }
-
-    private static func anyWindowHasTextInputFirstResponder() -> Bool {
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows where window.isKeyWindow || !window.isHidden {
-                if viewContainsTextInputFirstResponder(window) {
-                    return true
-                }
-            }
-        }
-        return false
     }
 
     private static func viewContainsTextInputFirstResponder(_ view: UIView) -> Bool {
