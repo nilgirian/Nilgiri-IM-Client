@@ -840,4 +840,102 @@ final class RaidCharacterAnimationTests: XCTestCase {
         XCTAssertGreaterThan(at70ms.x, at50ms.x + 0.05)
         XCTAssertTrue(at70ms.isMoving)
     }
+
+    func testStrafeLeftAndRightProduceOppositeLateralMovementAndClipsForLocalPredictor() {
+        // Mac keyboard Z/X mapping produces opposite strafe signs (-1 left, +1 right).
+        var keyState = RaidMacKeyState()
+        keyState.set(.strafeLeft, pressed: true)
+        XCTAssertEqual(keyState.axes.strafe, -1.0, accuracy: 1e-6)
+        XCTAssertEqual(RaidMacKeyState.key(for: .keyboardZ), .strafeLeft)
+        XCTAssertEqual(RaidMacKeyState.key(for: .keyboardX), .strafeRight)
+        keyState.set(.strafeLeft, pressed: false)
+        keyState.set(.strafeRight, pressed: true)
+        XCTAssertEqual(keyState.axes.strafe, 1.0, accuracy: 1e-6)
+
+        // Facing +X (0): strafe left (-1) moves toward -Z (screen left), strafe right (+1) moves toward +Z (screen right).
+        let dt = 1.0 / 60.0
+        let leftVec = RaidMath.applyTankSteerAndStrafe(facing: 0, padX: 0, padY: 0, strafe: -1, dt: dt)
+        let rightVec = RaidMath.applyTankSteerAndStrafe(facing: 0, padX: 0, padY: 0, strafe: 1, dt: dt)
+        XCTAssertEqual(leftVec.dx, 0, accuracy: 1e-6)
+        XCTAssertEqual(leftVec.dz, -1, accuracy: 1e-6)
+        XCTAssertEqual(rightVec.dx, 0, accuracy: 1e-6)
+        XCTAssertEqual(rightVec.dz, 1, accuracy: 1e-6)
+
+        let world = RaidWorld.room1202Sandbox(playerName: "Sin")
+        let player = world.selfPlayer!
+        let predictor = RaidLocalMovePredictor()
+        predictor.ingestServer(x: player.x, z: player.z, movementLocked: false, now: 0)
+        let animator = RaidCharacterAnimator()
+        let library = RaidCharacterLibrary(bundle: Bundle(for: RaidCharacterAnimationTests.self))
+
+        // Hold strafe left for 6 frames: z decreases and animator selects .strafeLeft (strafe_walk_left).
+        var now = 0.0
+        var leftMotion = predictor.currentMotion
+        for frame in 1...6 {
+            now = Double(frame) * dt
+            leftMotion = predictor.step(
+                dt: dt, moveX: leftVec.dx, moveZ: leftVec.dz, facing: 0,
+                movementLocked: false, world: world, now: now
+            )
+            let obs = RaidAnimationObservation(
+                dt: dt, speed: leftMotion.speed, moveAngle: leftMotion.moveAngle,
+                isMoving: leftMotion.isMoving, animState: .walk, isDead: false, hp: 100
+            )
+            animator.update(obs, library: library)
+        }
+        XCTAssertLessThan(leftMotion.z, player.z - 0.5, "Strafe left must move toward -Z")
+        XCTAssertEqual(leftMotion.moveAngle, -.pi / 2, accuracy: 1e-6)
+        XCTAssertEqual(animator.current, .strafeLeft)
+        XCTAssertEqual(animator.current.rawValue, "strafe_walk_left")
+
+        // Switch directly to strafe right without releasing: z increases and animator switches to .strafeRight (strafe_walk_right).
+        let zAfterLeft = leftMotion.z
+        var rightMotion = leftMotion
+        for frame in 7...18 {
+            now = Double(frame) * dt
+            rightMotion = predictor.step(
+                dt: dt, moveX: rightVec.dx, moveZ: rightVec.dz, facing: 0,
+                movementLocked: false, world: world, now: now
+            )
+            let obs = RaidAnimationObservation(
+                dt: dt, speed: rightMotion.speed, moveAngle: rightMotion.moveAngle,
+                isMoving: rightMotion.isMoving, animState: .walk, isDead: false, hp: 100
+            )
+            animator.update(obs, library: library)
+        }
+        XCTAssertGreaterThan(rightMotion.z, zAfterLeft + 1.0, "Strafe right must move toward +Z")
+        XCTAssertEqual(rightMotion.moveAngle, .pi / 2, accuracy: 1e-6)
+        XCTAssertEqual(animator.current, .strafeRight)
+        XCTAssertEqual(animator.current.rawValue, "strafe_walk_right")
+
+        // Verify opposite lateral signs and locomotion across non-zero facing (facing +Z = pi/2: right is -X, left is +X).
+        let leftAtPi2 = RaidMath.applyTankSteerAndStrafe(facing: .pi / 2, padX: 0, padY: 0, strafe: -1, dt: dt)
+        let rightAtPi2 = RaidMath.applyTankSteerAndStrafe(facing: .pi / 2, padX: 0, padY: 0, strafe: 1, dt: dt)
+        XCTAssertEqual(leftAtPi2.dx, 1, accuracy: 1e-6)
+        XCTAssertEqual(rightAtPi2.dx, -1, accuracy: 1e-6)
+        let leftAngle = RaidMath.wrapAngle(RaidMath.facing(dx: leftAtPi2.dx, dz: leftAtPi2.dz) - .pi / 2)
+        let rightAngle = RaidMath.wrapAngle(RaidMath.facing(dx: rightAtPi2.dx, dz: rightAtPi2.dz) - .pi / 2)
+        XCTAssertEqual(RaidCharacterAnimator.locomotion(for: RaidAnimationObservation(dt: dt, speed: 15, moveAngle: leftAngle, isMoving: true, animState: .walk, isDead: false)), .strafeLeft)
+        XCTAssertEqual(RaidCharacterAnimator.locomotion(for: RaidAnimationObservation(dt: dt, speed: 15, moveAngle: rightAngle, isMoving: true, animState: .walk, isDead: false)), .strafeRight)
+    }
+
+    func testRemoteSmootherSelectsAndPreservesStrafeLeftVsRight() {
+        let smoother = RaidEntityMotionSmoother()
+        let tickInterval = 1.0 / 25.0
+
+        // Remote entity facing 0 (+X), moving -Z (left).
+        smoother.ingest(id: "p2", x: 100, z: 250, facing: 0, now: 0, tickInterval: tickInterval, interpolate: true)
+        smoother.ingest(id: "p2", x: 100, z: 249.4, facing: 0, now: 0.04, tickInterval: tickInterval, interpolate: true)
+        let leftSample = smoother.sample(id: "p2", fallbackX: 100, fallbackZ: 249.4, animState: .walk, isFallen: false, now: 0.06, tickInterval: tickInterval, interpolate: true)
+        XCTAssertEqual(RaidCharacterAnimator.locomotion(for: RaidAnimationObservation(dt: 0.016, speed: leftSample.speed, moveAngle: leftSample.moveAngle, isMoving: leftSample.isMoving, animState: .walk, isDead: false)), .strafeLeft)
+
+        // Past hold window while animState is still .walk, strafeLeft is preserved.
+        let leftAfterHold = smoother.sample(id: "p2", fallbackX: 100, fallbackZ: 249.4, animState: .walk, isFallen: false, now: 0.30, tickInterval: tickInterval, interpolate: true)
+        XCTAssertEqual(RaidCharacterAnimator.locomotion(for: RaidAnimationObservation(dt: 0.016, speed: leftAfterHold.speed, moveAngle: leftAfterHold.moveAngle, isMoving: leftAfterHold.isMoving, animState: .walk, isDead: false)), .strafeLeft)
+
+        // Reverse to +Z (right).
+        smoother.ingest(id: "p2", x: 100, z: 250.0, facing: 0, now: 0.34, tickInterval: tickInterval, interpolate: true)
+        let rightSample = smoother.sample(id: "p2", fallbackX: 100, fallbackZ: 250.0, animState: .walk, isFallen: false, now: 0.36, tickInterval: tickInterval, interpolate: true)
+        XCTAssertEqual(RaidCharacterAnimator.locomotion(for: RaidAnimationObservation(dt: 0.016, speed: rightSample.speed, moveAngle: rightSample.moveAngle, isMoving: rightSample.isMoving, animState: .walk, isDead: false)), .strafeRight)
+    }
 }
