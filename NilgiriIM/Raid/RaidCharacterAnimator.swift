@@ -319,6 +319,8 @@ final class RaidEntityMotionSmoother {
         var duration: TimeInterval
         var lastMoveAt: TimeInterval?
         var speed: Double
+        var vx: Double
+        var vz: Double
         var moveAngle: Double
         var lastIngestAt: TimeInterval
     }
@@ -353,6 +355,8 @@ final class RaidEntityMotionSmoother {
                 duration: clampedInterval,
                 lastMoveAt: nil,
                 speed: 0,
+                vx: 0,
+                vz: 0,
                 moveAngle: 0,
                 lastIngestAt: now
             )
@@ -364,7 +368,6 @@ final class RaidEntityMotionSmoother {
         let dist = hypot(dx, dz)
 
         if dist >= 20 {
-            // Teleport or respawn: snap immediately without velocity spike.
             entry.prevX = x
             entry.prevZ = z
             entry.targetX = x
@@ -373,6 +376,8 @@ final class RaidEntityMotionSmoother {
             entry.duration = clampedInterval
             entry.lastMoveAt = nil
             entry.speed = 0
+            entry.vx = 0
+            entry.vz = 0
             entry.moveAngle = 0
             entry.lastIngestAt = now
             entries[id] = entry
@@ -384,6 +389,8 @@ final class RaidEntityMotionSmoother {
             if dt > 1e-4 {
                 let speed = dist / dt
                 entry.speed = speed
+                entry.vx = dx / dt
+                entry.vz = dz / dt
                 if dist > 1e-4 {
                     entry.moveAngle = RaidMath.wrapAngle(RaidMath.facing(dx: dx, dz: dz) - facing)
                     entry.lastMoveAt = now
@@ -400,23 +407,33 @@ final class RaidEntityMotionSmoother {
             return
         }
 
-        // Live mode: only start a new interpolation segment when the authoritative server position changes.
         if dist > 1e-4 {
-            let cur = interpolatedPosition(entry: entry, now: now)
+            let cur = interpolatedPosition(entry: entry, now: now, extrapolate: false, tickInterval: clampedInterval)
             let sampleDt: TimeInterval
             if let lastMove = entry.lastMoveAt {
                 sampleDt = min(max(now - lastMove, clampedInterval * 0.5), 0.25)
             } else {
                 sampleDt = clampedInterval
             }
+            let rawSpeed = dist / sampleDt
+            let clampedSpeed = min(rawSpeed, 30.0)
+            let scale = rawSpeed > 1e-6 ? clampedSpeed / rawSpeed : 0.0
+            let instVx = (dx / sampleDt) * scale
+            let instVz = (dz / sampleDt) * scale
+            let velAlpha = entry.lastMoveAt == nil ? 1.0 : 0.4
+            entry.vx += (instVx - entry.vx) * velAlpha
+            entry.vz += (instVz - entry.vz) * velAlpha
+            entry.speed = hypot(entry.vx, entry.vz)
+
+            let catchupDist = hypot(x - cur.x, z - cur.z)
+            let baseDuration = clampedInterval * 1.25
+            let catchupDuration = entry.speed > 1.0 ? catchupDist / entry.speed : baseDuration
             entry.prevX = cur.x
             entry.prevZ = cur.z
             entry.targetX = x
             entry.targetZ = z
             entry.segmentStart = now
-            // Slight buffer (> 1 tick) absorbs network arrival jitter without stalling between 25 Hz ticks.
-            entry.duration = clampedInterval * 1.25
-            entry.speed = dist / sampleDt
+            entry.duration = min(max(catchupDuration, baseDuration), clampedInterval * 3.0)
             entry.moveAngle = RaidMath.wrapAngle(RaidMath.facing(dx: dx, dz: dz) - facing)
             entry.lastMoveAt = now
         }
@@ -437,7 +454,10 @@ final class RaidEntityMotionSmoother {
         guard let entry = entries[id] else {
             return RaidSmoothedMotion(x: fallbackX, z: fallbackZ, speed: 0, moveAngle: 0, isMoving: false)
         }
-        let pos = interpolate ? interpolatedPosition(entry: entry, now: now) : (x: entry.targetX, z: entry.targetZ)
+        let allowExtrapolate = interpolate && !isFallen && animState == .walk
+        let pos = interpolate
+            ? interpolatedPosition(entry: entry, now: now, extrapolate: allowExtrapolate, tickInterval: tickInterval)
+            : (x: entry.targetX, z: entry.targetZ)
         if isFallen {
             return RaidSmoothedMotion(x: pos.x, z: pos.z, speed: 0, moveAngle: 0, isMoving: false)
         }
@@ -451,7 +471,7 @@ final class RaidEntityMotionSmoother {
                 isMoving: moving
             )
         }
-        let hold = max(tickInterval * 2.5, 0.12)
+        let hold = max(tickInterval * 4.0, 0.18)
         let withinHold = entry.lastMoveAt.map { (now - $0) <= hold } ?? false
         if withinHold && entry.speed > 0.5 {
             return RaidSmoothedMotion(
@@ -474,12 +494,199 @@ final class RaidEntityMotionSmoother {
         return RaidSmoothedMotion(x: pos.x, z: pos.z, speed: 0, moveAngle: entry.moveAngle, isMoving: false)
     }
 
-    private func interpolatedPosition(entry: Entry, now: TimeInterval) -> (x: Double, z: Double) {
+    private func interpolatedPosition(
+        entry: Entry,
+        now: TimeInterval,
+        extrapolate: Bool,
+        tickInterval: TimeInterval
+    ) -> (x: Double, z: Double) {
         guard entry.duration > 1e-6 else { return (entry.targetX, entry.targetZ) }
-        let t = min(max((now - entry.segmentStart) / entry.duration, 0), 1)
+        let elapsed = now - entry.segmentStart
+        if elapsed <= entry.duration {
+            let t = min(max(elapsed / entry.duration, 0), 1)
+            return (
+                entry.prevX + (entry.targetX - entry.prevX) * t,
+                entry.prevZ + (entry.targetZ - entry.prevZ) * t
+            )
+        }
+        guard extrapolate, entry.speed > 0.5 else {
+            return (entry.targetX, entry.targetZ)
+        }
+        // Bounded dead-reckoning across brief tick arrival jitter so remote actors do not stall.
+        let maxExtra = max(tickInterval * 3.0, 0.15)
+        let extra = min(elapsed - entry.duration, maxExtra)
+        let easedExtra = maxExtra * (1.0 - exp(-extra / (maxExtra * 0.6)))
         return (
-            entry.prevX + (entry.targetX - entry.prevX) * t,
-            entry.prevZ + (entry.targetZ - entry.prevZ) * t
+            entry.targetX + entry.vx * easedExtra,
+            entry.targetZ + entry.vz * easedExtra
         )
+    }
+}
+
+/// Client-side movement predictor for the local player in live mode.
+/// Advances smoothly at render rate while input is held, applies the same map/solid collision
+/// as the server, and reconciles gently against authoritative server ticks without stalling
+/// across network jitter or rubberbanding on stop.
+final class RaidLocalMovePredictor {
+    private(set) var isInitialized = false
+    private(set) var x: Double = 0
+    private(set) var z: Double = 0
+    private var serverX: Double = 0
+    private var serverZ: Double = 0
+    private var lastServerMoveAt: TimeInterval = 0
+    private var lastServerIngestAt: TimeInterval = 0
+    private var stoppedMovingAt: TimeInterval = 0
+    private var wasMoving = false
+    private(set) var currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
+
+    func reset() {
+        isInitialized = false
+        wasMoving = false
+        lastServerMoveAt = 0
+        lastServerIngestAt = 0
+        stoppedMovingAt = 0
+        currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
+    }
+
+    func ingestServer(x serverX: Double, z serverZ: Double, movementLocked: Bool, now: TimeInterval) {
+        if !isInitialized {
+            self.x = serverX
+            self.z = serverZ
+            self.serverX = serverX
+            self.serverZ = serverZ
+            self.lastServerMoveAt = now
+            self.lastServerIngestAt = now
+            self.isInitialized = true
+            self.currentMotion = RaidSmoothedMotion(x: serverX, z: serverZ, speed: 0, moveAngle: 0, isMoving: false)
+            return
+        }
+        let moved = hypot(serverX - self.serverX, serverZ - self.serverZ)
+        lastServerIngestAt = now
+        if moved > 1e-4 {
+            lastServerMoveAt = now
+        }
+        self.serverX = serverX
+        self.serverZ = serverZ
+        if movementLocked || hypot(serverX - x, serverZ - z) >= 20.0 {
+            x = serverX
+            z = serverZ
+            currentMotion.x = x
+            currentMotion.z = z
+        }
+    }
+
+    func step(
+        dt: Double,
+        moveX: Double,
+        moveZ: Double,
+        facing: Double,
+        movementLocked: Bool,
+        world: RaidWorld,
+        now: TimeInterval
+    ) -> RaidSmoothedMotion {
+        let player = world.selfPlayer
+        if !isInitialized {
+            if let player {
+                ingestServer(x: player.x, z: player.z, movementLocked: movementLocked, now: now)
+            } else {
+                return currentMotion
+            }
+        }
+        guard !movementLocked, let player else {
+            x = serverX
+            z = serverZ
+            wasMoving = false
+            currentMotion = RaidSmoothedMotion(x: x, z: z, speed: 0, moveAngle: 0, isMoving: false)
+            return currentMotion
+        }
+        let clampedDt = min(max(dt, 0), 0.1)
+        let mag = hypot(moveX, moveZ)
+        if mag > 0.05 {
+            wasMoving = true
+            let stepX = moveX * RaidMath.walkSpeed * clampedDt
+            let stepZ = moveZ * RaidMath.walkSpeed * clampedDt
+            var boxes: [(x: Double, z: Double, halfExtent: Double)] = []
+            var circles: [(x: Double, z: Double, radius: Double)] = []
+            for entity in world.entities where entity.id != player.id {
+                if entity.isSolidBox {
+                    boxes.append((entity.x, entity.z, entity.radius))
+                } else if entity.isSolidCharacter {
+                    circles.append((entity.x, entity.z, entity.radius))
+                }
+            }
+            let next = RaidMath.resolveMovement(
+                x: x, z: z, dx: stepX, dz: stepZ,
+                radius: player.radius,
+                boxes: boxes, circles: circles,
+                length: world.map.length, width: world.map.width
+            )
+            let movedX = next.x - x
+            let movedZ = next.z - z
+            x = next.x
+            z = next.z
+            let actualSpeed = clampedDt > 1e-5 ? hypot(movedX, movedZ) / clampedDt : RaidMath.walkSpeed * mag
+
+            // Reconcile gently against authoritative server position while allowing normal RTT lead.
+            let dirX = moveX / mag
+            let dirZ = moveZ / mag
+            let errX = x - serverX
+            let errZ = z - serverZ
+            let along = errX * dirX + errZ * dirZ
+            let perpX = errX - along * dirX
+            let perpZ = errZ - along * dirZ
+            if clampedDt > 0 {
+                let alphaPerp = 1.0 - exp(-clampedDt / 0.12)
+                x -= perpX * alphaPerp
+                z -= perpZ * alphaPerp
+
+                let receivingTicks = (now - lastServerIngestAt) < 0.25
+                let serverBlocked = receivingTicks && (now - lastServerMoveAt) > 0.25
+                let maxLead = serverBlocked ? 0.0 : 6.0
+                if along > maxLead {
+                    let excess = along - maxLead
+                    let alphaAlong = 1.0 - exp(-clampedDt / 0.12)
+                    x -= dirX * excess * alphaAlong
+                    z -= dirZ * excess * alphaAlong
+                } else if along < -0.5 {
+                    let alphaCatch = 1.0 - exp(-clampedDt / 0.10)
+                    x -= dirX * along * alphaCatch
+                    z -= dirZ * along * alphaCatch
+                }
+            }
+            x = RaidMath.clamp(x, min: player.radius, max: world.map.length - player.radius)
+            z = RaidMath.clamp(z, min: player.radius, max: world.map.width - player.radius)
+
+            let moving = actualSpeed > 0.5
+            let moveAngle = RaidMath.wrapAngle(RaidMath.facing(dx: moveX, dz: moveZ) - facing)
+            let reportedSpeed = moving ? min(max(actualSpeed, 0), RaidMath.walkSpeed) : 0
+            currentMotion = RaidSmoothedMotion(
+                x: x,
+                z: z,
+                speed: reportedSpeed,
+                moveAngle: moveAngle,
+                isMoving: moving
+            )
+            return currentMotion
+        }
+
+        if wasMoving {
+            wasMoving = false
+            stoppedMovingAt = now
+        }
+        let distToServer = hypot(serverX - x, serverZ - z)
+        // Brief grace window while server processes our stop message and catches up to our stop point.
+        let serverCatchingUp = (now - stoppedMovingAt) < 0.25 && (now - lastServerMoveAt) < 0.10 && distToServer < 4.5
+        if !serverCatchingUp {
+            if distToServer < 0.02 {
+                x = serverX
+                z = serverZ
+            } else if clampedDt > 0 {
+                let alpha = 1.0 - exp(-clampedDt / 0.10)
+                x += (serverX - x) * alpha
+                z += (serverZ - z) * alpha
+            }
+        }
+        currentMotion = RaidSmoothedMotion(x: x, z: z, speed: 0, moveAngle: 0, isMoving: false)
+        return currentMotion
     }
 }

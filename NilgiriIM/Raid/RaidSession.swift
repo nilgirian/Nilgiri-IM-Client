@@ -132,6 +132,11 @@ final class RaidSession: ObservableObject {
     private var keyStrafe = 0.0
     private var steerFacing = 0.0
     private var lastSentMove = (dx: 0.0, dz: 0.0)
+    private var lastMoveSentAt: TimeInterval = 0
+
+    var liveMoveX: Double { moveX }
+    var liveMoveZ: Double { moveZ }
+    var liveFacing: Double { steerFacing }
     private var lastSentFacing: Double?
     var onDismiss: (() -> Void)?
     var onLiveFrame: (() -> Void)?
@@ -466,7 +471,8 @@ final class RaidSession: ObservableObject {
             )
             steerFacing = steered.facing
             setMove(dx: steered.dx, dz: steered.dz)
-            if mode == .live, var livePlayer = world.selfPlayer {
+            if mode == .live, var livePlayer = world.selfPlayer,
+               abs(RaidMath.wrapAngle(livePlayer.facing - steerFacing)) > 1e-5 {
                 livePlayer.facing = steerFacing
                 world.replace(livePlayer)
             }
@@ -825,14 +831,20 @@ final class RaidSession: ObservableObject {
         }
     }
 
-    private func sendLiveMoveIfNeeded() {
+    private func sendLiveMoveIfNeeded(now: TimeInterval = Date().timeIntervalSince1970) {
         let facing = steerFacing
-        let moveChanged = abs(moveX - lastSentMove.dx) > 0.01 || abs(moveZ - lastSentMove.dz) > 0.01
+        let moving = hypot(moveX, moveZ) > 0.05
+        let wasMoving = hypot(lastSentMove.dx, lastSentMove.dz) > 0.05
+        let moveChanged = abs(moveX - lastSentMove.dx) > 0.01
+            || abs(moveZ - lastSentMove.dz) > 0.01
+            || (moving != wasMoving)
         let facingChanged = lastSentFacing.map { abs(RaidMath.wrapAngle(facing - $0)) > 0.01 } ?? true
-        if moveChanged || facingChanged || hypot(moveX, moveZ) > 0.05 {
+        let elapsed = now - lastMoveSentAt
+        if moveChanged || (facingChanged && elapsed >= 0.033) || (moving && elapsed >= 0.20) {
             socket?.sendMove(dx: moveX, dz: moveZ, facing: facing)
             lastSentMove = (moveX, moveZ)
             lastSentFacing = facing
+            lastMoveSentAt = now
         }
     }
 
@@ -901,7 +913,6 @@ final class RaidSession: ObservableObject {
         }
         if mode == .live {
             world.expireAttackFlashes(now: Date().timeIntervalSince1970)
-            sendLiveMoveIfNeeded()
             onLiveFrame?()
         }
     }

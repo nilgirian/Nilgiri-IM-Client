@@ -71,6 +71,10 @@ struct RaidViewport: UIViewRepresentable {
             session.tapEntity(id)
         }
         let coordinator = context.coordinator
+        context.coordinator.controller.localMoveProvider = { [weak session] in
+            guard let session else { return RaidSceneController.LocalMoveInput(dx: 0, dz: 0, facing: 0) }
+            return RaidSceneController.LocalMoveInput(dx: session.liveMoveX, dz: session.liveMoveZ, facing: session.liveFacing)
+        }
         session.onLiveFrame = { [weak coordinator] in
             coordinator?.controller.renderLiveFrame()
         }
