@@ -647,6 +647,11 @@ enum HMVPrompt {
     }()
 
     /// Plain text plus the original index of each plain character.
+    /// Plain text with ANSI removed. Used to pair raid and IM banner lines.
+    static func strippingANSIText(_ raw: String) -> String {
+        strippingANSI(raw).0
+    }
+
     private static func strippingANSI(_ raw: String) -> (String, [String.Index]) {
         var plain = ""
         var map: [String.Index] = []
@@ -1031,5 +1036,129 @@ struct CreateOption: Decodable {
         }
         self.value = resolvedValue.isEmpty ? resolvedLabel : resolvedValue
         self.label = resolvedLabel.isEmpty ? self.value : resolvedLabel
+    }
+}
+
+/// Nilgiri-Raid #26. The big `YOU ARE DEAD!`, `+N XP!` and `LEVEL!` banners
+/// now play in the 3D raid view when the line arrives there. The same MUD
+/// output also reaches the IM text session, so the text view must not flash
+/// those lines again, whether they arrive while the raid is open, when the
+/// player returns to chat, or in a resume catch-up.
+///
+/// Raid and IM lines are paired per visible line, in either arrival order:
+/// - the raid shows a banner line first: it is owed to the IM copy, which is
+///   suppressed when it arrives;
+/// - the IM copy arrives first while the raid view is open: its banner is
+///   held back and the raid's later copy is not owed.
+/// Normal text play is unchanged: nothing is suppressed unless the raid view
+/// showed that line, or the raid view is open.
+@MainActor
+final class RaidBannerLedger {
+    static let shared = RaidBannerLedger()
+
+    /// Banner lines the raid showed whose IM copy has not arrived yet.
+    private var owedByIM: [String: Int] = [:]
+    /// Banner lines the IM session held back while the raid was open, before
+    /// the raid view showed them.
+    private var heldByIM: [String: Int] = [:]
+    /// The 3D raid view is on screen.
+    private(set) var raidPresented = false
+
+    func setRaidPresented(_ presented: Bool) {
+        raidPresented = presented
+        if presented == false {
+            // Lines held back during the raid were never shown by the raid if
+            // the raid copy never came; they are simply not replayed later.
+            heldByIM.removeAll()
+        }
+    }
+
+    /// Visible text used to pair a raid log line with its IM copy: ANSI and
+    /// any HMV prompt removed, trimmed, lowercased.
+    static func key(_ raw: String) -> String {
+        HMVPrompt.strippingANSIText(HMVPrompt.strip(raw).text)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    static func pieces(_ raw: String) -> [String] {
+        raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+    }
+
+    /// The raid view is about to show `line`. Returns the banner words to play
+    /// in the raid, in order: `YOU ARE DEAD!`, `LEVEL!`, `+N XP!`.
+    func raidShows(_ line: String) -> [String] {
+        var banners: [String] = []
+        for piece in Self.pieces(line) {
+            var words: [String] = []
+            if HMVPrompt.announcesDeath(piece) {
+                words.append("YOU ARE DEAD!")
+            }
+            words.append(contentsOf: HMVPrompt.progressBanners(in: piece))
+            guard words.isEmpty == false else { continue }
+            banners.append(contentsOf: words)
+            let key = Self.key(piece)
+            if let held = heldByIM[key], held > 0 {
+                heldByIM[key] = held - 1
+            } else {
+                owedByIM[key, default: 0] += 1
+            }
+        }
+        return banners
+    }
+
+    /// A live IM line announces death. True when the text view should not flash it.
+    func suppressIMDeath(_ text: String) -> Bool {
+        var suppress = false
+        for piece in Self.pieces(HMVPrompt.strip(text).text) where HMVPrompt.announcesDeath(piece) {
+            if imBannerLine(Self.key(piece)) { suppress = true }
+        }
+        return suppress
+    }
+
+    /// A live IM prompt says DEAD without the death sentence on this line.
+    /// Held back while the raid view is open or while a raid death is still
+    /// owed to its IM copy. Does not consume the owed death: the sentence
+    /// that follows does.
+    func suppressIMPromptDeath() -> Bool {
+        if raidPresented { return true }
+        return owedByIM.contains { key, count in
+            count > 0 && HMVPrompt.announcesDeath(key)
+        }
+    }
+
+    /// Live IM award banners for `text`, minus the ones the raid already showed
+    /// or will show.
+    func filterIMProgress(_ text: String) -> [String] {
+        var kept: [String] = []
+        for piece in Self.pieces(HMVPrompt.strip(text).text) {
+            let words = HMVPrompt.progressBanners(in: piece)
+            guard words.isEmpty == false else { continue }
+            if imBannerLine(Self.key(piece)) == false {
+                kept.append(contentsOf: words)
+            }
+        }
+        return kept
+    }
+
+    private func imBannerLine(_ key: String) -> Bool {
+        if let owed = owedByIM[key], owed > 0 {
+            owedByIM[key] = owed - 1
+            return true
+        }
+        if raidPresented {
+            heldByIM[key, default: 0] += 1
+            return true
+        }
+        return false
+    }
+
+    func reset() {
+        owedByIM.removeAll()
+        heldByIM.removeAll()
+        raidPresented = false
     }
 }
