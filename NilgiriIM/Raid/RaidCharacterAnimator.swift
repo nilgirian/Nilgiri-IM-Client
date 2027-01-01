@@ -528,6 +528,14 @@ final class RaidEntityMotionSmoother {
 /// as the server, and reconciles gently against authoritative server ticks without stalling
 /// across network jitter or rubberbanding on stop.
 final class RaidLocalMovePredictor {
+    /// Stop-position tolerance (ft): within this distance of the settled server position,
+    /// keep the local stop point instead of pulling the character backward.
+    static let stopSnapTolerance: Double = 2.0
+    /// Grace window (s) after releasing movement while the server receives the stop and catches up.
+    static let stopGraceDuration: TimeInterval = 0.40
+    /// Consecutive distinct server ticks with zero server movement required before treating the server as blocked.
+    static let blockedTickThreshold: Int = 10
+
     private(set) var isInitialized = false
     private(set) var x: Double = 0
     private(set) var z: Double = 0
@@ -535,6 +543,8 @@ final class RaidLocalMovePredictor {
     private var serverZ: Double = 0
     private var lastServerMoveAt: TimeInterval = 0
     private var lastServerIngestAt: TimeInterval = 0
+    private var lastServerTick: Int?
+    private var unchangedServerTicks: Int = 0
     private var stoppedMovingAt: TimeInterval = 0
     private var wasMoving = false
     private(set) var currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
@@ -544,11 +554,13 @@ final class RaidLocalMovePredictor {
         wasMoving = false
         lastServerMoveAt = 0
         lastServerIngestAt = 0
+        lastServerTick = nil
+        unchangedServerTicks = 0
         stoppedMovingAt = 0
         currentMotion = RaidSmoothedMotion(x: 0, z: 0, speed: 0, moveAngle: 0, isMoving: false)
     }
 
-    func ingestServer(x serverX: Double, z serverZ: Double, movementLocked: Bool, now: TimeInterval) {
+    func ingestServer(x serverX: Double, z serverZ: Double, movementLocked: Bool, now: TimeInterval, tick: Int? = nil) {
         if !isInitialized {
             self.x = serverX
             self.z = serverZ
@@ -556,20 +568,32 @@ final class RaidLocalMovePredictor {
             self.serverZ = serverZ
             self.lastServerMoveAt = now
             self.lastServerIngestAt = now
+            self.lastServerTick = tick
+            self.unchangedServerTicks = 0
             self.isInitialized = true
             self.currentMotion = RaidSmoothedMotion(x: serverX, z: serverZ, speed: 0, moveAngle: 0, isMoving: false)
             return
         }
+        // Ignore duplicate UI redraws of the same server tick so stale snapshots never
+        // poison lastServerIngestAt or trigger false server-blocked stalls.
+        if let tick, tick == lastServerTick, !movementLocked {
+            return
+        }
         let moved = hypot(serverX - self.serverX, serverZ - self.serverZ)
+        lastServerTick = tick
         lastServerIngestAt = now
         if moved > 1e-4 {
             lastServerMoveAt = now
+            unchangedServerTicks = 0
+        } else {
+            unchangedServerTicks += 1
         }
         self.serverX = serverX
         self.serverZ = serverZ
         if movementLocked || hypot(serverX - x, serverZ - z) >= 20.0 {
             x = serverX
             z = serverZ
+            unchangedServerTicks = 0
             currentMotion.x = x
             currentMotion.z = z
         }
@@ -602,6 +626,9 @@ final class RaidLocalMovePredictor {
         let clampedDt = min(max(dt, 0), 0.1)
         let mag = hypot(moveX, moveZ)
         if mag > 0.05 {
+            if !wasMoving {
+                unchangedServerTicks = 0
+            }
             wasMoving = true
             let stepX = moveX * RaidMath.walkSpeed * clampedDt
             let stepZ = moveZ * RaidMath.walkSpeed * clampedDt
@@ -639,8 +666,8 @@ final class RaidLocalMovePredictor {
                 x -= perpX * alphaPerp
                 z -= perpZ * alphaPerp
 
-                let receivingTicks = (now - lastServerIngestAt) < 0.25
-                let serverBlocked = receivingTicks && (now - lastServerMoveAt) > 0.25
+                let receivingTicks = (now - lastServerIngestAt) < 0.35
+                let serverBlocked = receivingTicks && unchangedServerTicks >= Self.blockedTickThreshold
                 let maxLead = serverBlocked ? 0.0 : 6.0
                 if along > maxLead {
                     let excess = along - maxLead
@@ -674,17 +701,15 @@ final class RaidLocalMovePredictor {
             stoppedMovingAt = now
         }
         let distToServer = hypot(serverX - x, serverZ - z)
-        // Brief grace window while server processes our stop message and catches up to our stop point.
-        let serverCatchingUp = (now - stoppedMovingAt) < 0.25 && (now - lastServerMoveAt) < 0.10 && distToServer < 4.5
-        if !serverCatchingUp {
-            if distToServer < 0.02 {
-                x = serverX
-                z = serverZ
-            } else if clampedDt > 0 {
-                let alpha = 1.0 - exp(-clampedDt / 0.10)
-                x += (serverX - x) * alpha
-                z += (serverZ - z) * alpha
-            }
+        // Hold the local stop position while our stop message is in flight, and keep it when
+        // the settled server position is within tolerance so stopping never snaps backward.
+        let inStopGrace = (now - stoppedMovingAt) < Self.stopGraceDuration && distToServer < 6.0
+        if !inStopGrace && distToServer > Self.stopSnapTolerance && clampedDt > 0 {
+            let excess = distToServer - Self.stopSnapTolerance
+            let alpha = 1.0 - exp(-clampedDt / 0.35)
+            let pull = excess * alpha
+            x += ((serverX - x) / distToServer) * pull
+            z += ((serverZ - z) / distToServer) * pull
         }
         currentMotion = RaidSmoothedMotion(x: x, z: z, speed: 0, moveAngle: 0, isMoving: false)
         return currentMotion

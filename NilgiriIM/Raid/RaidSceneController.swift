@@ -33,6 +33,8 @@ final class RaidSceneController: NSObject {
     private let motionSmoother = RaidEntityMotionSmoother()
     private let localPredictor = RaidLocalMovePredictor()
     private var lastLiveFrameAt: TimeInterval?
+    private var lastIngestedRaidId: String?
+    private var lastIngestedTick: Int?
     struct LocalMoveInput { var dx: Double; var dz: Double; var facing: Double }
     var localMoveProvider: (() -> LocalMoveInput)?
     private var latestWorld: RaidWorld?
@@ -86,6 +88,16 @@ final class RaidSceneController: NSObject {
         selfId = world.selfId
         let tickInterval = 1.0 / max(world.tickHz, 1.0)
         let interpolate = playMode == .live
+        let raidChanged = lastIngestedRaidId != world.raidId
+        if raidChanged {
+            localPredictor.reset()
+            lastIngestedRaidId = world.raidId
+            lastIngestedTick = nil
+        }
+        let isNewServerTick = !interpolate || raidChanged || lastIngestedTick != world.tick
+        if interpolate {
+            lastIngestedTick = world.tick
+        }
         if world.map.length != mapLength || world.map.width != mapWidth || worldRoot.childNode(withName: "floor", recursively: false) == nil {
             mapLength = world.map.length
             mapWidth = world.map.width
@@ -110,21 +122,23 @@ final class RaidSceneController: NSObject {
             let motion: RaidSmoothedMotion
             var renderEntity = entity
             if isLocalLive {
-                localPredictor.ingestServer(x: entity.x, z: entity.z, movementLocked: entity.movementLocked, now: now)
+                localPredictor.ingestServer(x: entity.x, z: entity.z, movementLocked: entity.movementLocked, now: now, tick: world.tick)
                 motion = localPredictor.currentMotion
                 if let input = localMoveProvider?() {
                     renderEntity.facing = input.facing
                 }
             } else {
-                motionSmoother.ingest(
-                    id: entity.id,
-                    x: entity.x,
-                    z: entity.z,
-                    facing: entity.facing,
-                    now: now,
-                    tickInterval: tickInterval,
-                    interpolate: interpolate
-                )
+                if isNewServerTick || isNew {
+                    motionSmoother.ingest(
+                        id: entity.id,
+                        x: entity.x,
+                        z: entity.z,
+                        facing: entity.facing,
+                        now: now,
+                        tickInterval: tickInterval,
+                        interpolate: interpolate
+                    )
+                }
                 motion = motionSmoother.sample(
                     id: entity.id,
                     fallbackX: entity.x,
@@ -831,10 +845,10 @@ final class RaidSceneController: NSObject {
             let key = labelCacheKey(text: plate, flashing: flashing)
             if appliedLabelKeys[entity.id] != key {
                 applyLabel(label, text: plate, flashing: flashing)
+                if let shadow = node.childNode(withName: "labelShadow", recursively: false) {
+                    applyLabelShadow(shadow, text: plate)
+                }
                 appliedLabelKeys[entity.id] = key
-            }
-            if let shadow = node.childNode(withName: "labelShadow", recursively: false) {
-                applyLabelShadow(shadow, text: plate)
             }
             // Plane pivot is the centre, so lift by half the stacked line height plus clearance.
             let planeHeight = Float(labelPlaneHeight(for: plate))

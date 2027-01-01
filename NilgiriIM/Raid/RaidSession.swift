@@ -912,7 +912,9 @@ final class RaidSession: ObservableObject {
             world.aoeVisual = visual.remaining > 0 ? visual : nil
         }
         if mode == .live {
-            world.expireAttackFlashes(now: Date().timeIntervalSince1970)
+            if !world.attackFlashUntil.isEmpty {
+                world.expireAttackFlashes(now: Date().timeIntervalSince1970)
+            }
             onLiveFrame?()
         }
     }
