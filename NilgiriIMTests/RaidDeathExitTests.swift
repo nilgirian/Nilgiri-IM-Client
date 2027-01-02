@@ -24,7 +24,7 @@ final class RaidDeathExitTests: XCTestCase {
     }
 
     private func tick(_ entities: String) -> String {
-        "{\"type\":\"state_tick\",\"raid_id\":\"raid-death-1\",\"tick\":5,\"entities\":[\(entities)]}"
+        "{\"type\":\"state_tick\",\"raid_id\":\"raid-death-1\",\"tick\":5,\"t\":1000,\"entities\":[\(entities)]}"
     }
 
     func testDelayIsClipDurationPlusOneSecond() {
