@@ -813,7 +813,7 @@ final class RaidDPadView: UIView {
 
 /// Nilgiri-Raid #26. YOU ARE DEAD! (red) and +N XP! / LEVEL! (yellow)
 /// over the 3D raid, reusing the chat DeathFlash / AwardFlash styling and
-/// timing: held two seconds, then faded over 0.8 s; awards play one at a time.
+/// timing: held two seconds, then faded over 0.8 s; newer awards push older ones up as they fade.
 /// Never takes taps. Ids already current when the view appears (a recreated
 /// raid view) are not replayed.
 private struct RaidBannerOverlay: View {
@@ -821,13 +821,7 @@ private struct RaidBannerOverlay: View {
     @State private var deathShown = false
     @State private var deathOpacity = 0.0
     @State private var deathTask: Task<Void, Never>?
-    @State private var awardShown = false
-    @State private var awardOpacity = 0.0
-    @State private var awardText = ""
-    @State private var awardQueue: [String] = []
-    @State private var awardPlaying = false
-    @State private var awardGeneration = 0
-    @State private var awardTask: Task<Void, Never>?
+    @StateObject private var awards = AwardStackController()
     @State private var seenDeath = 0
     @State private var seenPulse = 0
 
@@ -836,9 +830,7 @@ private struct RaidBannerOverlay: View {
             if deathShown {
                 DeathFlash(opacity: deathOpacity)
             }
-            if awardShown {
-                AwardFlash(message: awardText, opacity: awardOpacity)
-            }
+            AwardStackView(controller: awards)
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -854,18 +846,17 @@ private struct RaidBannerOverlay: View {
         .onChange(of: raid.progressPulse) { _, pulse in
             guard let pulse, pulse.id > seenPulse else { return }
             seenPulse = pulse.id
-            awardQueue.append(contentsOf: pulse.messages)
-            playAwards()
+            awards.add(pulse.messages)
         }
         .onDisappear {
             deathTask?.cancel()
-            awardTask?.cancel()
-            awardGeneration += 1
+            awards.clearAll()
         }
     }
 
     private func playDeath() {
         deathTask?.cancel()
+        awards.beginDeath()
         deathShown = true
         withAnimation(.none) { deathOpacity = 1 }
         deathTask = Task { @MainActor in
@@ -875,29 +866,7 @@ private struct RaidBannerOverlay: View {
             try? await Task.sleep(for: .milliseconds(800))
             guard Task.isCancelled == false else { return }
             deathShown = false
-        }
-    }
-
-    private func playAwards() {
-        guard awardPlaying == false, awardQueue.isEmpty == false else { return }
-        awardPlaying = true
-        awardGeneration += 1
-        let generation = awardGeneration
-        awardTask = Task { @MainActor in
-            while Task.isCancelled == false, generation == awardGeneration, awardQueue.isEmpty == false {
-                awardText = awardQueue.removeFirst()
-                awardShown = true
-                withAnimation(.none) { awardOpacity = 1 }
-                try? await Task.sleep(for: .seconds(2))
-                if Task.isCancelled || generation != awardGeneration { return }
-                withAnimation(.easeOut(duration: 0.8)) { awardOpacity = 0 }
-                try? await Task.sleep(for: .milliseconds(800))
-                if Task.isCancelled || generation != awardGeneration { return }
-            }
-            guard generation == awardGeneration else { return }
-            awardPlaying = false
-            awardShown = false
-            awardOpacity = 0
+            awards.endDeath()
         }
     }
 }

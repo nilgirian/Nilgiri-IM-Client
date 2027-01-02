@@ -47,3 +47,42 @@ final class RaidBannerTests: XCTestCase {
         XCTAssertFalse(ledger.suppressIMPromptDeath())
     }
 }
+
+final class AwardStackTests: XCTestCase {
+    func testNewAwardPushesPreviousUpAndFadesIt() {
+        var stack = AwardStack()
+        stack.add("+10 XP!")
+        stack.add("LEVEL!")
+        XCTAssertEqual(stack.entries.map(\.message), ["+10 XP!", "LEVEL!"])
+        XCTAssertEqual(stack.entries.map(\.lift), [1, 0])
+        XCTAssertEqual(stack.entries.map(\.fading), [true, false])
+    }
+
+    func testRapidChainKeepsOnlyThreeNewest() {
+        var stack = AwardStack()
+        for n in 1...5 { stack.add("+\(n) XP!") }
+        XCTAssertEqual(stack.entries.map(\.message), ["+3 XP!", "+4 XP!", "+5 XP!"])
+        XCTAssertEqual(stack.entries.map(\.lift), [2, 1, 0])
+        stack.remove(stack.entries[0].id)
+        XCTAssertEqual(stack.entries.count, 2)
+        let current = stack.entries.last!.id
+        stack.beginFade(current)
+        XCTAssertTrue(stack.entries.last!.fading)
+        XCTAssertEqual(stack.entries.last!.lift, 0)
+    }
+
+    func testAwardsWaitWhileDeathIsShowing() {
+        var stack = AwardStack()
+        stack.add("+10 XP!")
+        stack.beginDeath()
+        XCTAssertTrue(stack.entries.isEmpty)
+        XCTAssertNil(stack.add("+20 XP!"))
+        XCTAssertTrue(stack.deathActive)
+        XCTAssertEqual(stack.waiting, ["+10 XP!", "+20 XP!"])
+        stack.endDeath()
+        XCTAssertFalse(stack.deathActive)
+        XCTAssertTrue(stack.waiting.isEmpty)
+        XCTAssertEqual(stack.entries.map(\.message), ["+10 XP!", "+20 XP!"])
+        XCTAssertEqual(stack.entries.map(\.lift), [1, 0])
+    }
+}
