@@ -3395,6 +3395,8 @@ struct AwardFlash: View {
 
 /// Stack of XP and level banners. Index order is oldest to newest.
 /// A new award pushes every visible award up one banner height and fades it.
+/// An award keeps the primary (center) slot for at least `minPrimaryDuration`;
+/// awards that arrive sooner wait in `queued` and are promoted in order.
 struct AwardStack: Equatable {
     struct Entry: Identifiable, Equatable {
         let id: Int
@@ -3407,19 +3409,62 @@ struct AwardStack: Equatable {
     static let stackDuration = 0.4
     static let holdDuration = 2.0
     static let fadeDuration = 0.8
+    /// Minimum time an award stays in the primary slot before the next can push it.
+    static let minPrimaryDuration = 0.8
 
     private(set) var entries: [Entry] = []
+    /// Awards waiting behind the death banner.
     private(set) var waiting: [String] = []
+    /// Awards that arrived before the primary award had its minimum time.
+    private(set) var queued: [String] = []
     private(set) var deathActive = false
+    /// When the current primary award took the primary slot.
+    private(set) var primarySince: TimeInterval?
     private var nextID = 0
 
-    /// Adds an award. Returns its id, or nil when it waits for the death banner.
+    /// The primary award, if one is showing in the center slot.
+    var primary: Entry? {
+        entries.last.flatMap { $0.lift == 0 ? $0 : nil }
+    }
+
+    /// Adds an award at time `now`. Returns its id, or nil when it waits
+    /// for the death banner or for the primary award's minimum time.
     @discardableResult
-    mutating func add(_ message: String) -> Int? {
+    mutating func add(_ message: String, at now: TimeInterval) -> Int? {
         if deathActive {
             hold(message)
             return nil
         }
+        if canTakePrimary(at: now) == false || queued.isEmpty == false {
+            queued.append(message)
+            return nil
+        }
+        return show(message, at: now)
+    }
+
+    /// Seconds until the next queued award may take the primary slot, or nil
+    /// when nothing is queued or death is showing.
+    func timeUntilPromotion(at now: TimeInterval) -> TimeInterval? {
+        guard deathActive == false, queued.isEmpty == false else { return nil }
+        guard primary != nil, let since = primarySince else { return 0 }
+        return max(0, Self.minPrimaryDuration - (now - since))
+    }
+
+    /// Promotes the next queued award if the primary award has had its minimum
+    /// time. Returns the promoted id, or nil.
+    @discardableResult
+    mutating func promoteQueued(at now: TimeInterval) -> Int? {
+        guard deathActive == false, queued.isEmpty == false, canTakePrimary(at: now) else { return nil }
+        let next = queued.removeFirst()
+        return show(next, at: now)
+    }
+
+    private func canTakePrimary(at now: TimeInterval) -> Bool {
+        guard primary != nil, let since = primarySince else { return true }
+        return now - since >= Self.minPrimaryDuration - 0.000_001
+    }
+
+    private mutating func show(_ message: String, at now: TimeInterval) -> Int {
         entries = entries.compactMap { entry in
             var moved = entry
             moved.lift += 1
@@ -3428,6 +3473,7 @@ struct AwardStack: Equatable {
         }
         nextID += 1
         entries.append(Entry(id: nextID, message: message))
+        primarySince = now
         return nextID
     }
 
@@ -3448,29 +3494,38 @@ struct AwardStack: Equatable {
         entries.removeAll { $0.id == id }
     }
 
-    /// Death takes priority. The award currently holding is kept and shown
-    /// again after the death banner; older rising awards are dropped.
+    /// Death takes priority. The award currently holding, then any awards
+    /// queued behind it, are kept and shown again after the death banner;
+    /// older rising awards are dropped.
     mutating func beginDeath() {
-        if deathActive == false,
-           let current = entries.last, current.lift == 0, current.fading == false {
-            hold(current.message)
+        if deathActive == false {
+            if let current = primary, current.fading == false {
+                hold(current.message)
+            }
+            for message in queued { hold(message) }
         }
+        queued.removeAll()
         entries.removeAll()
+        primarySince = nil
         deathActive = true
     }
 
-    /// Returns the ids of the awards released after the death banner.
+    /// Releases the awards held during the death banner at time `now`.
+    /// The first takes the primary slot; the rest queue behind it.
+    /// Returns the ids of the awards shown right away.
     @discardableResult
-    mutating func endDeath() -> [Int] {
+    mutating func endDeath(at now: TimeInterval) -> [Int] {
         deathActive = false
         let pending = waiting
         waiting = []
-        return pending.compactMap { add($0) }
+        return pending.compactMap { add($0, at: now) }
     }
 
     mutating func clearAwards() {
         entries.removeAll()
         waiting.removeAll()
+        queued.removeAll()
+        primarySince = nil
     }
 
     func entry(_ id: Int) -> Entry? {
@@ -3483,10 +3538,17 @@ final class AwardStackController: ObservableObject {
     @Published private(set) var stack = AwardStack()
     private var timers: [Int: Task<Void, Never>] = [:]
     private var scheduledLift: [Int: Int] = [:]
+    private var promotionTask: Task<Void, Never>?
+    private let clock: () -> TimeInterval
+
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.clock = clock
+    }
 
     func add(_ messages: [String]) {
+        let now = clock()
         for message in messages {
-            stack.add(message)
+            stack.add(message, at: now)
         }
         syncTimers()
     }
@@ -3497,7 +3559,7 @@ final class AwardStackController: ObservableObject {
     }
 
     func endDeath() {
-        stack.endDeath()
+        stack.endDeath(at: clock())
         syncTimers()
     }
 
@@ -3511,7 +3573,27 @@ final class AwardStackController: ObservableObject {
         syncTimers()
     }
 
+    /// Promotes queued awards once the primary award has had its minimum time.
+    private func syncPromotion() {
+        promotionTask?.cancel()
+        promotionTask = nil
+        guard var delay = stack.timeUntilPromotion(at: clock()) else { return }
+        promotionTask = Task { @MainActor [weak self] in
+            while true {
+                if delay > 0 {
+                    try? await Task.sleep(for: .seconds(delay))
+                }
+                guard Task.isCancelled == false, let self else { return }
+                self.stack.promoteQueued(at: self.clock())
+                self.syncTimers()
+                guard let next = self.stack.timeUntilPromotion(at: self.clock()) else { return }
+                delay = next
+            }
+        }
+    }
+
     private func syncTimers() {
+        syncPromotion()
         let visible = Set(stack.entries.map(\.id))
         for id in Array(timers.keys) where visible.contains(id) == false {
             timers[id]?.cancel()
@@ -3536,6 +3618,7 @@ final class AwardStackController: ObservableObject {
                 self?.stack.remove(id)
                 self?.timers[id] = nil
                 self?.scheduledLift[id] = nil
+                self?.syncPromotion()
             }
         }
     }
@@ -3568,7 +3651,17 @@ private struct StackedAwardFlash: View {
     }
 
     private func apply(initial: Bool) {
-        if entry.lift > 0 {
+        if initial, entry.lift > 0 {
+            // Created already pushed (should not happen with the minimum
+            // primary time): draw it fully visible for one frame, then move
+            // and fade, so it is never skipped.
+            DispatchQueue.main.async {
+                withAnimation(.easeOut(duration: AwardStack.stackDuration)) {
+                    lift = entry.lift
+                    opacity = 0
+                }
+            }
+        } else if entry.lift > 0 {
             withAnimation(.easeOut(duration: AwardStack.stackDuration)) {
                 lift = entry.lift
                 opacity = 0

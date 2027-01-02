@@ -51,8 +51,8 @@ final class RaidBannerTests: XCTestCase {
 final class AwardStackTests: XCTestCase {
     func testNewAwardPushesPreviousUpAndFadesIt() {
         var stack = AwardStack()
-        stack.add("+10 XP!")
-        stack.add("LEVEL!")
+        stack.add("+10 XP!", at: 0)
+        stack.add("LEVEL!", at: 1)
         XCTAssertEqual(stack.entries.map(\.message), ["+10 XP!", "LEVEL!"])
         XCTAssertEqual(stack.entries.map(\.lift), [1, 0])
         XCTAssertEqual(stack.entries.map(\.fading), [true, false])
@@ -60,7 +60,7 @@ final class AwardStackTests: XCTestCase {
 
     func testRapidChainKeepsOnlyThreeNewest() {
         var stack = AwardStack()
-        for n in 1...5 { stack.add("+\(n) XP!") }
+        for n in 1...5 { stack.add("+\(n) XP!", at: Double(n)) }
         XCTAssertEqual(stack.entries.map(\.message), ["+3 XP!", "+4 XP!", "+5 XP!"])
         XCTAssertEqual(stack.entries.map(\.lift), [2, 1, 0])
         stack.remove(stack.entries[0].id)
@@ -73,16 +73,75 @@ final class AwardStackTests: XCTestCase {
 
     func testAwardsWaitWhileDeathIsShowing() {
         var stack = AwardStack()
-        stack.add("+10 XP!")
+        stack.add("+10 XP!", at: 0)
         stack.beginDeath()
         XCTAssertTrue(stack.entries.isEmpty)
-        XCTAssertNil(stack.add("+20 XP!"))
+        XCTAssertNil(stack.add("+20 XP!", at: 0.1))
         XCTAssertTrue(stack.deathActive)
         XCTAssertEqual(stack.waiting, ["+10 XP!", "+20 XP!"])
-        stack.endDeath()
+        stack.endDeath(at: 5)
         XCTAssertFalse(stack.deathActive)
         XCTAssertTrue(stack.waiting.isEmpty)
+        // Released together: the first takes the center, the second waits its turn.
+        XCTAssertEqual(stack.entries.map(\.message), ["+10 XP!"])
+        XCTAssertEqual(stack.queued, ["+20 XP!"])
+        stack.promoteQueued(at: 5.8)
         XCTAssertEqual(stack.entries.map(\.message), ["+10 XP!", "+20 XP!"])
         XCTAssertEqual(stack.entries.map(\.lift), [1, 0])
+    }
+/// Two awards in the same instant (one pulse): the first stays centered
+    /// for at least 0.8 s before the second pushes it, and both are shown.
+    func testSameInstantAwardsKeepFirstPrimaryForMinimumTime() {
+        var stack = AwardStack()
+        let t = 100.0
+        stack.add("+83 XP!", at: t)
+        stack.add("+3 XP!", at: t)
+        XCTAssertEqual(stack.entries.map(\.message), ["+83 XP!"])
+        XCTAssertEqual(stack.primary?.message, "+83 XP!")
+        XCTAssertEqual(stack.entries.first?.fading, false)
+        XCTAssertEqual(stack.queued, ["+3 XP!"])
+
+        XCTAssertNil(stack.promoteQueued(at: t + 0.79))
+        XCTAssertEqual(stack.primary?.message, "+83 XP!")
+        XCTAssertEqual(stack.timeUntilPromotion(at: t + 0.4) ?? -1, 0.4, accuracy: 0.0001)
+
+        XCTAssertNotNil(stack.promoteQueued(at: t + 0.8))
+        XCTAssertEqual(stack.entries.map(\.message), ["+83 XP!", "+3 XP!"])
+        XCTAssertEqual(stack.entries.map(\.lift), [1, 0])
+        XCTAssertEqual(stack.entries.map(\.fading), [true, false])
+        XCTAssertNotEqual(stack.entries[0].id, stack.entries[1].id)
+        XCTAssertTrue(stack.queued.isEmpty)
+        XCTAssertNil(stack.timeUntilPromotion(at: t + 0.8))
+    }
+
+    func testQueuedAwardsPromoteInOrderEachWithMinimumTime() {
+        var stack = AwardStack()
+        for m in ["+1 XP!", "+2 XP!", "+3 XP!"] { stack.add(m, at: 0) }
+        XCTAssertEqual(stack.primary?.message, "+1 XP!")
+        XCTAssertEqual(stack.queued, ["+2 XP!", "+3 XP!"])
+        stack.promoteQueued(at: 0.8)
+        XCTAssertEqual(stack.entries.map(\.message), ["+1 XP!", "+2 XP!"])
+        XCTAssertNil(stack.promoteQueued(at: 1.0))
+        stack.promoteQueued(at: 1.6)
+        XCTAssertEqual(stack.entries.map(\.message), ["+1 XP!", "+2 XP!", "+3 XP!"])
+        XCTAssertEqual(stack.entries.map(\.lift), [2, 1, 0])
+    }
+
+    func testDeathKeepsQueuedAwardsAndReleasesThemInOrder() {
+        var stack = AwardStack()
+        stack.add("+83 XP!", at: 0)
+        stack.add("+3 XP!", at: 0)
+        stack.beginDeath()
+        XCTAssertTrue(stack.entries.isEmpty)
+        XCTAssertTrue(stack.queued.isEmpty)
+        XCTAssertEqual(stack.waiting, ["+83 XP!", "+3 XP!"])
+        stack.add("LEVEL!", at: 0.2)
+        XCTAssertEqual(stack.waiting, ["+83 XP!", "+3 XP!", "LEVEL!"])
+        stack.endDeath(at: 3)
+        XCTAssertEqual(stack.primary?.message, "+83 XP!")
+        XCTAssertEqual(stack.queued, ["+3 XP!", "LEVEL!"])
+        XCTAssertNil(stack.promoteQueued(at: 3.5))
+        stack.promoteQueued(at: 3.8)
+        XCTAssertEqual(stack.primary?.message, "+3 XP!")
     }
 }
