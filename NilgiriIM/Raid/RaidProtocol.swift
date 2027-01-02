@@ -312,6 +312,8 @@ struct RaidEventMessage: Codable, Equatable {
     var sourceId: String?
     var targetId: String?
     var playerId: String?
+    /// `death` events name the fallen entity here.
+    var entityId: String?
     var spell: String?
     var radius: Double?
     var hitIds: [String]?
@@ -325,6 +327,7 @@ struct RaidEventMessage: Codable, Equatable {
         case sourceId = "source_id"
         case targetId = "target_id"
         case playerId = "player_id"
+        case entityId = "entity_id"
         case hitIds = "hit_ids"
         case blockedIds = "blocked_ids"
         case graceMs = "grace_ms"

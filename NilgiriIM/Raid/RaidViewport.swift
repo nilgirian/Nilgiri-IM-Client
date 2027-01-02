@@ -81,6 +81,9 @@ struct RaidViewport: UIViewRepresentable {
         session.localStopPositionProvider = { [weak coordinator] in
             coordinator?.controller.localPredictedPosition
         }
+        session.deathClipProgressProvider = { [weak coordinator] in
+            coordinator?.controller.localDeathClipProgress
+        }
         context.coordinator.controller.apply(world: session.world)
         view.pointOfView = context.coordinator.controller.cameraNode
     }

@@ -37,6 +37,21 @@ final class RaidSceneController: NSObject {
     private var lastIngestedTick: Int?
     struct LocalMoveInput { var dx: Double; var dz: Double; var facing: Double }
     var localMoveProvider: (() -> LocalMoveInput)?
+    /// Death clip progress of the local player's model (or their corpse), from the loaded clip.
+    /// Nil when the local model is missing or not playing a death clip.
+    var localDeathClipProgress: RaidDeathClipProgress? {
+        guard let world = latestWorld else { return nil }
+        let ids = [world.selfId, "corpse-" + world.selfId]
+        for id in ids {
+            guard let character = characters[id] else { continue }
+            let animator = character.animator
+            guard animator.dead, RaidClip.deathVariants.contains(animator.current) else { continue }
+            guard let duration = RaidCharacterLibrary.shared.clip(animator.current)?.duration, duration > 0 else { continue }
+            return RaidDeathClipProgress(duration: duration, elapsed: animator.currentTime)
+        }
+        return nil
+    }
+
     /// Current predicted local-player position in live mode, or nil before the first server tick.
     var localPredictedPosition: (x: Double, z: Double)? {
         guard playMode == .live, localPredictor.isInitialized else { return nil }
