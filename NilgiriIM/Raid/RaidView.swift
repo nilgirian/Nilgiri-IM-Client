@@ -849,11 +849,12 @@ private struct RaidBannerOverlay: View {
         }
         .onChange(of: raid.progressPulse) { _, pulse in
             guard let pulse, pulse.id > seenPulse else { return }
+            let previous = seenPulse
             seenPulse = pulse.id
             if raid.holdsDeathBanner {
                 death.hold(awards: awards)
             }
-            awards.add(pulse.messages)
+            awards.add(pulse.messagesToShow(after: previous))
         }
         .onDisappear {
             death.cancel()
