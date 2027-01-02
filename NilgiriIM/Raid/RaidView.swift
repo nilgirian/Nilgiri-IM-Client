@@ -818,17 +818,17 @@ final class RaidDPadView: UIView {
 /// raid view) are not replayed.
 private struct RaidBannerOverlay: View {
     @ObservedObject var raid: RaidSession
-    @State private var deathShown = false
-    @State private var deathOpacity = 0.0
-    @State private var deathTask: Task<Void, Never>?
+    @StateObject private var death = RaidDeathBannerController()
     @StateObject private var awards = AwardStackController()
     @State private var seenDeath = 0
     @State private var seenPulse = 0
 
     var body: some View {
         ZStack {
-            if deathShown {
-                DeathFlash(opacity: deathOpacity)
+            if raid.holdsDeathBanner {
+                DeathFlash(opacity: 1)
+            } else if death.shown {
+                DeathFlash(opacity: death.opacity)
             }
             AwardStackView(controller: awards)
         }
@@ -837,36 +837,37 @@ private struct RaidBannerOverlay: View {
         .onAppear {
             seenDeath = raid.deathBannerID
             seenPulse = raid.progressPulse?.id ?? 0
+            syncDeathHold()
         }
         .onChange(of: raid.deathBannerID) { _, id in
             guard id > seenDeath else { return }
             seenDeath = id
-            playDeath()
+            death.play(awards: awards, hold: raid.holdsDeathBanner)
+        }
+        .onChange(of: raid.holdsDeathBanner) { _, _ in
+            syncDeathHold()
         }
         .onChange(of: raid.progressPulse) { _, pulse in
             guard let pulse, pulse.id > seenPulse else { return }
             seenPulse = pulse.id
+            if raid.holdsDeathBanner {
+                death.hold(awards: awards)
+            }
             awards.add(pulse.messages)
         }
         .onDisappear {
-            deathTask?.cancel()
+            death.cancel()
             awards.clearAll()
         }
     }
 
-    private func playDeath() {
-        deathTask?.cancel()
-        awards.beginDeath()
-        deathShown = true
-        withAnimation(.none) { deathOpacity = 1 }
-        deathTask = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(2))
-            guard Task.isCancelled == false else { return }
-            withAnimation(.easeOut(duration: 0.8)) { deathOpacity = 0 }
-            try? await Task.sleep(for: .milliseconds(800))
-            guard Task.isCancelled == false else { return }
-            deathShown = false
-            awards.endDeath()
+    private func syncDeathHold() {
+        if raid.holdsDeathBanner {
+            if death.held == false {
+                death.hold(awards: awards)
+            }
+        } else {
+            death.release(awards: awards)
         }
     }
 }

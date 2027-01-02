@@ -149,4 +149,76 @@ final class RaidDeathExitTests: XCTestCase {
         try send(session, #"{"type":"text","lines":["Sorry, you are dead."]}"#)
         XCTAssertEqual(session.deathBannerID, 1)
     }
+
+    func testDeathBannerStaysFullyVisibleUntilDismissal() async throws {
+        let session = try makeSession()
+        defer { session.shutdown() }
+        let awards = AwardStackController()
+        let banner = RaidDeathBannerController()
+        defer { banner.cancel() }
+        var dismissed = false
+        var visibleAtDismissal = false
+        session.onDismiss = {
+            dismissed = true
+            visibleAtDismissal = session.holdsDeathBanner && banner.shown && banner.opacity == 1
+        }
+        session.deathClipProgressProvider = { RaidDeathClipProgress(duration: 3.0, elapsed: 0) }
+
+        // The banner starts with normal timing before the raid ends.
+        try send(session, #"{"type":"text","lines":["Sorry, you are dead."]}"#)
+        banner.play(awards: awards, hold: session.holdsDeathBanner)
+        XCTAssertFalse(banner.held)
+        try send(session, #"{"type":"raid_end","reason":"wipe"}"#)
+        XCTAssertTrue(session.holdsDeathBanner)
+        banner.hold(awards: awards)
+        awards.add(["+10 XP!"])
+
+        // Past the normal 2 s hold and 0.8 s fade, still before dismissal at 4 s.
+        for _ in 0..<6 {
+            try await Task.sleep(for: .milliseconds(550))
+            XCTAssertFalse(dismissed)
+            XCTAssertTrue(session.holdsDeathBanner)
+            XCTAssertTrue(banner.shown)
+            XCTAssertEqual(banner.opacity, 1)
+            XCTAssertTrue(awards.stack.deathActive)
+            XCTAssertTrue(awards.stack.entries.isEmpty)
+            XCTAssertEqual(awards.stack.waiting, ["+10 XP!"])
+        }
+        try await Task.sleep(for: .milliseconds(1200))
+        XCTAssertTrue(dismissed)
+        XCTAssertTrue(visibleAtDismissal, "banner is still fully visible when the raid closes")
+    }
+
+    func testClosingRaidKeepsDeathBannerUntilDismissal() throws {
+        let session = try makeSession()
+        let awards = AwardStackController()
+        let banner = RaidDeathBannerController()
+        defer { banner.cancel() }
+        var dismissed = 0
+        session.onDismiss = {
+            dismissed += 1
+            XCTAssertTrue(session.holdsDeathBanner)
+            XCTAssertTrue(banner.shown)
+            XCTAssertEqual(banner.opacity, 1)
+        }
+        try send(session, #"{"type":"event","kind":"death","entity_id":"player-1"}"#)
+        try send(session, #"{"type":"raid_end","reason":"wipe"}"#)
+        banner.play(awards: awards, hold: session.holdsDeathBanner)
+        XCTAssertTrue(banner.held)
+        session.dismiss()
+        XCTAssertEqual(dismissed, 1)
+    }
+
+    func testOtherExitsDoNotHoldDeathBanner() throws {
+        let session = try makeSession()
+        defer { session.shutdown() }
+        try send(session, #"{"type":"raid_end","reason":"left"}"#)
+        XCTAssertFalse(session.holdsDeathBanner)
+        let awards = AwardStackController()
+        let banner = RaidDeathBannerController()
+        banner.play(awards: awards, hold: false)
+        XCTAssertTrue(banner.shown)
+        XCTAssertFalse(banner.held)
+        banner.cancel()
+    }
 }

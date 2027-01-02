@@ -1,4 +1,6 @@
+import Combine
 import Foundation
+import SwiftUI
 
 /// Keeps the 3D raid on screen after the local player dies, so the death
 /// animation can finish and the red `YOU ARE DEAD!` banner can be seen
@@ -44,4 +46,61 @@ enum RaidDeathExit {
 struct RaidDeathClipProgress: Equatable {
     var duration: TimeInterval
     var elapsed: TimeInterval
+}
+
+/// Death banner timing for the raid overlay only. Chat keeps its own timing.
+/// During a deferred exit after death the banner stays fully visible, and
+/// awards keep waiting, until the raid view closes.
+@MainActor
+final class RaidDeathBannerController: ObservableObject {
+    @Published private(set) var shown = false
+    @Published private(set) var opacity = 0.0
+    private var task: Task<Void, Never>?
+    private(set) var held = false
+
+    func play(awards: AwardStackController, hold: Bool) {
+        if hold {
+            self.hold(awards: awards)
+            return
+        }
+        task?.cancel()
+        held = false
+        awards.beginDeath()
+        shown = true
+        withAnimation(.none) { opacity = 1 }
+        task = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard Task.isCancelled == false, let self else { return }
+            withAnimation(.easeOut(duration: 0.8)) { self.opacity = 0 }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard Task.isCancelled == false else { return }
+            self.shown = false
+            awards.endDeath()
+        }
+    }
+
+    /// Stops any pending fade and restores full opacity.
+    func hold(awards: AwardStackController) {
+        task?.cancel()
+        task = nil
+        held = true
+        awards.beginDeath()
+        shown = true
+        withAnimation(.none) { opacity = 1 }
+    }
+
+    /// The raid left the death hold without closing, e.g. by switching to the sandbox.
+    func release(awards: AwardStackController) {
+        guard held else { return }
+        held = false
+        cancel()
+        shown = false
+        opacity = 0
+        awards.endDeath()
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
 }

@@ -153,6 +153,9 @@ final class RaidSession: ObservableObject {
     private(set) var localPlayerDied = false
     /// The raid view is being held open after the local player's death.
     @Published private(set) var deathExitPending = false
+    /// Keeps the red death banner fully visible through the deferred exit and
+    /// the closing transition. Cleared only when another raid or the sandbox starts.
+    @Published private(set) var holdsDeathBanner = false
     private var deathExitTask: Task<Void, Never>?
     private var deathExitStartedAt: TimeInterval?
     private var deathExitScheduledDelay: TimeInterval = 0
@@ -187,6 +190,7 @@ final class RaidSession: ObservableObject {
         awaitingRaidInit = false
         connectionStatus = nil
         cancelAutoReturn()
+        holdsDeathBanner = false
         stopLive()
         mode = .sandbox
         ended = false
@@ -254,6 +258,7 @@ final class RaidSession: ObservableObject {
     private func connectLive(url: URL, token: String, raidId: String?) {
         cancelAutoReturn()
         cancelDeathExit()
+        holdsDeathBanner = false
         localPlayerDied = false
         lastSelfSnapshot = nil
         deathBannerShownInRaid = false
@@ -625,6 +630,7 @@ final class RaidSession: ObservableObject {
         guard deathExitPending == false else { return }
         cancelAutoReturn()
         deathExitPending = true
+        holdsDeathBanner = true
         deathExitStartedAt = Date().timeIntervalSince1970
         ended = true
         freezeInputForDeath()
