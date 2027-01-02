@@ -40,6 +40,66 @@ final class RaidBannerTests: XCTestCase {
         XCTAssertFalse(ledger.suppressIMPromptDeath())
     }
 
+    @MainActor
+    private func makeAwardSession() -> RaidSession {
+        let handoff = RaidHandoffPayload(
+            raidId: "raid-awards", roomId: 1202, wsURL: "ws://127.0.0.1:1/raid",
+            joinToken: UUID().uuidString, playerId: nil
+        )
+        let session = RaidSession(playerName: "Nilgirian", handoff: handoff, logStore: RaidLogStore())
+        session.stopLive()
+        return session
+    }
+
+    @MainActor
+    private func sendText(_ session: RaidSession, _ lines: String...) {
+        session.receiveInboundForTesting(.text(RaidTextMessage(type: "text", lines: lines)))
+    }
+
+    func testBackToBackXPLinesRetainBothAwardsInOrder() throws {
+        let ledger = RaidBannerLedger.shared
+        ledger.setRaidPresented(false)
+        let session = makeAwardSession()
+        defer { ledger.setRaidPresented(false) }
+
+        // Two separate log lines before the view renders, as in the reported raid.
+        sendText(session, "You gain 83 experience points!")
+        let first = try XCTUnwrap(session.progressPulse)
+        sendText(session, "The beastly fido is dead.")
+        sendText(session, "You gain 3 experience points!")
+        let latest = try XCTUnwrap(session.progressPulse)
+
+        XCTAssertEqual(first.messages, ["+83 XP!"])
+        XCTAssertGreaterThan(latest.id, first.id)
+        let delivered = latest.messagesToShow(after: 0)
+        XCTAssertEqual(delivered, ["+83 XP!", "+3 XP!"])
+
+        var stack = AwardStack()
+        for message in delivered { stack.add(message, at: 0) }
+        XCTAssertEqual(stack.entries.map(\.message), ["+83 XP!"])
+        XCTAssertEqual(stack.queued, ["+3 XP!"])
+
+        // An overlay that already showed the first award gets only the second.
+        XCTAssertEqual(latest.messagesToShow(after: first.id), ["+3 XP!"])
+        // A recreated overlay starts at the latest id and replays nothing.
+        XCTAssertEqual(latest.messagesToShow(after: latest.id), [])
+    }
+
+    func testAwardHistoryIsBoundedAndSurvivesOnlyInCurrentPulse() throws {
+        RaidBannerLedger.shared.setRaidPresented(false)
+        let session = makeAwardSession()
+        for n in 1...40 {
+            sendText(session, "You gain \(n) experience points!")
+        }
+        let latest = try XCTUnwrap(session.progressPulse)
+        XCTAssertEqual(latest.history.count, 32)
+        XCTAssertEqual(latest.messagesToShow(after: 0), (9...40).map { "+\($0) XP!" })
+
+        // Clearing the IM pulse on a character switch drops its earlier awards.
+        let next = ProgressPulse.appending(id: 50, messages: ["+5 XP!"], to: nil)
+        XCTAssertEqual(next.messagesToShow(after: 0), ["+5 XP!"])
+    }
+
     func testNormalTextPlayUnaffected() {
         let ledger = RaidBannerLedger()
         XCTAssertEqual(ledger.filterIMProgress("You gain 5 experience points!"), ["+5 XP!"])

@@ -1142,7 +1142,7 @@ final class RaidSession: ObservableObject {
         }
         guard awards.isEmpty == false else { return }
         progressSerial += 1
-        progressPulse = ProgressPulse(id: progressSerial, messages: awards)
+        progressPulse = ProgressPulse.appending(id: progressSerial, messages: awards, to: progressPulse)
     }
 
     private func attachLog(raidId: String?) {

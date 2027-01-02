@@ -6,8 +6,31 @@ import UserNotifications
 /// One batch of experience and level overlays, in transcript order.
 /// `messages` are already the on-screen words (`+87 XP!`, `LEVEL!`).
 struct ProgressPulse: Equatable {
+    struct Event: Equatable {
+        let id: Int
+        let messages: [String]
+    }
+
     let id: Int
     let messages: [String]
+    /// Recent batches, oldest first. SwiftUI may coalesce several changes into
+    /// one update, so views read every batch newer than the last one they showed.
+    private(set) var history: [Event] = []
+
+    static let historyLimit = 32
+
+    static func appending(id: Int, messages: [String], to previous: ProgressPulse?) -> ProgressPulse {
+        var pulse = ProgressPulse(id: id, messages: messages)
+        let earlier = previous?.history ?? []
+        pulse.history = Array((earlier + [Event(id: id, messages: messages)]).suffix(historyLimit))
+        return pulse
+    }
+
+    func messagesToShow(after seen: Int) -> [String] {
+        guard id > seen else { return [] }
+        if history.isEmpty { return messages }
+        return history.filter { $0.id > seen }.flatMap(\.messages)
+    }
 }
 
 /// The App Store listing is newer than this build. Nil hides the alert.
@@ -3267,7 +3290,7 @@ final class IMSession: ObservableObject {
         liveProgress = []
         guard notices.isEmpty == false else { return }
         progressSerial += 1
-        progressPulse = ProgressPulse(id: progressSerial, messages: notices)
+        progressPulse = ProgressPulse.appending(id: progressSerial, messages: notices, to: progressPulse)
     }
 
     /// A stun or incapacitated sentence is not in the prompt. Keep that label

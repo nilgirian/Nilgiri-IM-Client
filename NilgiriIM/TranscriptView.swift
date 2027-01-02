@@ -3676,6 +3676,7 @@ private struct StackedAwardFlash: View {
 
 struct TranscriptView: View {
     @EnvironmentObject private var session: IMSession
+    @State private var seenProgressPulse = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.launchSplashVisible) private var launchSplashVisible
     /// Owned here, not by SwiftUI's focus engine. Nothing uses `.focused` on
@@ -3945,6 +3946,7 @@ struct TranscriptView: View {
                 applyKeyboardPreference()
             }
             .onAppear {
+                seenProgressPulse = session.progressPulse?.id ?? 0
                 reloadCharacterPreferences()
                 adoptLaunchSplash(launchSplashVisible)
             }
@@ -4016,9 +4018,15 @@ struct TranscriptView: View {
                 guard id > 0 else { return }
                 playDeathFlash()
             }
-            .onChange(of: session.progressPulse) { _, pulse in
-                guard let pulse else { return }
-                enqueueAwards(pulse.messages)
+            .onChange(of: session.progressPulse) { old, pulse in
+                guard let pulse else {
+                    seenProgressPulse = max(seenProgressPulse, old?.id ?? 0)
+                    return
+                }
+                let messages = pulse.messagesToShow(after: seenProgressPulse)
+                seenProgressPulse = max(seenProgressPulse, pulse.id)
+                guard messages.isEmpty == false else { return }
+                enqueueAwards(messages)
             }
             .onDisappear {
                 deathTask?.cancel()
