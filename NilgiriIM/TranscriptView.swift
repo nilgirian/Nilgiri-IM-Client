@@ -3367,6 +3367,8 @@ struct AwardFlash: View {
     @ObservedObject private var matrixMode = MatrixMode.shared
     var message: String
     var opacity: Double
+    /// Number of banner heights this award has moved up.
+    var lift: CGFloat = 0
 
     var body: some View {
         GeometryReader { proxy in
@@ -3381,7 +3383,7 @@ struct AwardFlash: View {
                 .frame(width: proxy.size.width)
                 .position(
                     x: proxy.size.width / 2,
-                    y: proxy.size.height * (1.0 / 3.0)
+                    y: proxy.size.height * (1.0 / 3.0) - lift * size * 1.2
                 )
                 .opacity(opacity)
         }
@@ -3391,12 +3393,192 @@ struct AwardFlash: View {
     }
 }
 
-/// Holds award lines until each has been on screen. A class so the playback
-/// task and a later line share one queue.
-private final class AwardQueue {
-    var messages: [String] = []
-    var playing = false
-    var generation = 0
+/// Stack of XP and level banners. Index order is oldest to newest.
+/// A new award pushes every visible award up one banner height and fades it.
+struct AwardStack: Equatable {
+    struct Entry: Identifiable, Equatable {
+        let id: Int
+        let message: String
+        var lift = 0
+        var fading = false
+    }
+
+    static let maxVisible = 3
+    static let stackDuration = 0.4
+    static let holdDuration = 2.0
+    static let fadeDuration = 0.8
+
+    private(set) var entries: [Entry] = []
+    private(set) var waiting: [String] = []
+    private(set) var deathActive = false
+    private var nextID = 0
+
+    /// Adds an award. Returns its id, or nil when it waits for the death banner.
+    @discardableResult
+    mutating func add(_ message: String) -> Int? {
+        if deathActive {
+            hold(message)
+            return nil
+        }
+        entries = entries.compactMap { entry in
+            var moved = entry
+            moved.lift += 1
+            moved.fading = true
+            return moved.lift < Self.maxVisible ? moved : nil
+        }
+        nextID += 1
+        entries.append(Entry(id: nextID, message: message))
+        return nextID
+    }
+
+    private mutating func hold(_ message: String) {
+        waiting.append(message)
+        if waiting.count > Self.maxVisible {
+            waiting.removeFirst(waiting.count - Self.maxVisible)
+        }
+    }
+
+    mutating func beginFade(_ id: Int) {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].lift == 0 else { return }
+        entries[index].fading = true
+    }
+
+    mutating func remove(_ id: Int) {
+        entries.removeAll { $0.id == id }
+    }
+
+    /// Death takes priority. The award currently holding is kept and shown
+    /// again after the death banner; older rising awards are dropped.
+    mutating func beginDeath() {
+        if deathActive == false,
+           let current = entries.last, current.lift == 0, current.fading == false {
+            hold(current.message)
+        }
+        entries.removeAll()
+        deathActive = true
+    }
+
+    /// Returns the ids of the awards released after the death banner.
+    @discardableResult
+    mutating func endDeath() -> [Int] {
+        deathActive = false
+        let pending = waiting
+        waiting = []
+        return pending.compactMap { add($0) }
+    }
+
+    mutating func clearAwards() {
+        entries.removeAll()
+        waiting.removeAll()
+    }
+
+    func entry(_ id: Int) -> Entry? {
+        entries.first { $0.id == id }
+    }
+}
+
+@MainActor
+final class AwardStackController: ObservableObject {
+    @Published private(set) var stack = AwardStack()
+    private var timers: [Int: Task<Void, Never>] = [:]
+    private var scheduledLift: [Int: Int] = [:]
+
+    func add(_ messages: [String]) {
+        for message in messages {
+            stack.add(message)
+        }
+        syncTimers()
+    }
+
+    func beginDeath() {
+        stack.beginDeath()
+        syncTimers()
+    }
+
+    func endDeath() {
+        stack.endDeath()
+        syncTimers()
+    }
+
+    func clearAwards() {
+        stack.clearAwards()
+        syncTimers()
+    }
+
+    func clearAll() {
+        stack = AwardStack()
+        syncTimers()
+    }
+
+    private func syncTimers() {
+        let visible = Set(stack.entries.map(\.id))
+        for id in Array(timers.keys) where visible.contains(id) == false {
+            timers[id]?.cancel()
+            timers[id] = nil
+            scheduledLift[id] = nil
+        }
+        for entry in stack.entries where scheduledLift[entry.id] != entry.lift {
+            let id = entry.id
+            let lift = entry.lift
+            timers[id]?.cancel()
+            scheduledLift[id] = lift
+            timers[id] = Task { @MainActor [weak self] in
+                if lift == 0 {
+                    try? await Task.sleep(for: .seconds(AwardStack.holdDuration))
+                    guard Task.isCancelled == false else { return }
+                    self?.stack.beginFade(id)
+                    try? await Task.sleep(for: .seconds(AwardStack.fadeDuration))
+                } else {
+                    try? await Task.sleep(for: .seconds(AwardStack.stackDuration))
+                }
+                guard Task.isCancelled == false else { return }
+                self?.stack.remove(id)
+                self?.timers[id] = nil
+                self?.scheduledLift[id] = nil
+            }
+        }
+    }
+}
+
+/// Draws the award stack. Each award starts in the original spot; displaced
+/// awards move up about one banner height while fading out.
+struct AwardStackView: View {
+    @ObservedObject var controller: AwardStackController
+
+    var body: some View {
+        ZStack {
+            ForEach(controller.stack.entries) { entry in
+                StackedAwardFlash(entry: entry)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+private struct StackedAwardFlash: View {
+    let entry: AwardStack.Entry
+    @State private var lift = 0
+    @State private var opacity = 1.0
+
+    var body: some View {
+        AwardFlash(message: entry.message, opacity: opacity, lift: CGFloat(lift))
+            .onAppear { apply(initial: true) }
+            .onChange(of: entry) { _, _ in apply(initial: false) }
+    }
+
+    private func apply(initial: Bool) {
+        if entry.lift > 0 {
+            withAnimation(.easeOut(duration: AwardStack.stackDuration)) {
+                lift = entry.lift
+                opacity = 0
+            }
+        } else if entry.fading {
+            withAnimation(.easeOut(duration: AwardStack.fadeDuration)) {
+                opacity = 0
+            }
+        }
+    }
 }
 
 struct TranscriptView: View {
@@ -3472,13 +3654,8 @@ struct TranscriptView: View {
     /// 1 while the sentence is held, then animated to 0.
     @State private var deathOpacity = 0.0
     @State private var deathTask: Task<Void, Never>?
-    /// The experience or level flash is on screen. Cleared after it fades.
-    @State private var awardShown = false
-    /// 1 while `+87 XP!` or `LEVEL!` is held, then animated to 0.
-    @State private var awardOpacity = 0.0
-    @State private var awardText = ""
-    @State private var awardTask: Task<Void, Never>?
-    @State private var awardQueue = AwardQueue()
+    /// Stacked experience and level flashes, shared with the raid view.
+    @StateObject private var awards = AwardStackController()
 
     /// Count and the newest line, so a capped buffer and an insert both register
     /// without observing the whole transcript array.
@@ -3647,10 +3824,8 @@ struct TranscriptView: View {
                 }
             }
             .overlay {
-                if awardShown {
-                    AwardFlash(message: awardText, opacity: awardOpacity)
-                        .ignoresSafeArea()
-                }
+                AwardStackView(controller: awards)
+                    .ignoresSafeArea()
             }
             .overlay {
                 if quickReferenceOpen {
@@ -3757,6 +3932,7 @@ struct TranscriptView: View {
                 deathShown = false
                 deathOpacity = 0
                 stopAwardFlash()
+                awards.clearAll()
                 session.setHilitedWord(nil)
             }
             .task {
@@ -3845,6 +4021,7 @@ struct TranscriptView: View {
     /// Holds `YOU ARE DEAD!` for two seconds, then fades it out.
     private func playDeathFlash() {
         deathTask?.cancel()
+        awards.beginDeath()
         deathShown = true
         withAnimation(.none) {
             deathOpacity = 1
@@ -3858,55 +4035,18 @@ struct TranscriptView: View {
             try? await Task.sleep(for: .milliseconds(800))
             guard Task.isCancelled == false else { return }
             deathShown = false
+            awards.endDeath()
         }
     }
 
-    /// Queues `+87 XP!` and `LEVEL!`. Each is held for two seconds, then faded,
-    /// the same timing as the death flash. A later award waits its turn.
+    /// Shows +87 XP! and LEVEL! at once. A newer award pushes the visible
+    /// ones up while they fade.
     private func enqueueAwards(_ messages: [String]) {
-        awardQueue.messages.append(contentsOf: messages)
-        startAwardPlayback()
-    }
-
-    private func startAwardPlayback() {
-        guard awardQueue.playing == false else { return }
-        guard awardQueue.messages.isEmpty == false else { return }
-        awardQueue.playing = true
-        awardQueue.generation += 1
-        let generation = awardQueue.generation
-        awardTask = Task { @MainActor in
-            while Task.isCancelled == false, generation == awardQueue.generation {
-                guard awardQueue.messages.isEmpty == false else { break }
-                let message = awardQueue.messages.removeFirst()
-                awardText = message
-                awardShown = true
-                withAnimation(.none) {
-                    awardOpacity = 1
-                }
-                try? await Task.sleep(for: .seconds(2))
-                if Task.isCancelled || generation != awardQueue.generation { return }
-                withAnimation(.easeOut(duration: 0.8)) {
-                    awardOpacity = 0
-                }
-                try? await Task.sleep(for: .milliseconds(800))
-                if Task.isCancelled || generation != awardQueue.generation { return }
-            }
-            guard generation == awardQueue.generation else { return }
-            // Nothing awaits between the empty check and this assignment, so a
-            // line that arrives afterwards finds playing false and starts again.
-            awardQueue.playing = false
-            awardShown = false
-            awardOpacity = 0
-        }
+        awards.add(messages)
     }
 
     private func stopAwardFlash() {
-        awardQueue.generation += 1
-        awardQueue.messages.removeAll()
-        awardQueue.playing = false
-        awardTask?.cancel()
-        awardShown = false
-        awardOpacity = 0
+        awards.clearAwards()
     }
 
     /// Same frost as the input bar (`Chrome.barBackground`), extended
