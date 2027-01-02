@@ -147,6 +147,17 @@ final class RaidSession: ObservableObject {
     var onLiveFrame: (() -> Void)?
     /// Predicted local-player position, attached to the stop move so the server can settle where the client stopped.
     var localStopPositionProvider: (() -> (x: Double, z: Double)?)?
+    /// Death clip progress of the local model, read from the loaded clip by the scene.
+    var deathClipProgressProvider: (() -> RaidDeathClipProgress?)?
+    /// The local player died in this live raid (death event, dead flag, own corpse, or death line).
+    private(set) var localPlayerDied = false
+    /// The raid view is being held open after the local player's death.
+    @Published private(set) var deathExitPending = false
+    private var deathExitTask: Task<Void, Never>?
+    private var deathExitStartedAt: TimeInterval?
+    private var deathExitScheduledDelay: TimeInterval = 0
+    private var lastSelfSnapshot: RaidEntity?
+    private var deathBannerShownInRaid = false
     private var liveRaidId: String?
     private var autoReturnOnEnd = false
     private var returnTask: Task<Void, Never>?
@@ -242,6 +253,10 @@ final class RaidSession: ObservableObject {
 
     private func connectLive(url: URL, token: String, raidId: String?) {
         cancelAutoReturn()
+        cancelDeathExit()
+        localPlayerDied = false
+        lastSelfSnapshot = nil
+        deathBannerShownInRaid = false
         sandbox = nil
         mode = .live
         ended = false
@@ -257,16 +272,20 @@ final class RaidSession: ObservableObject {
                 self.receiveSocketStatus(line)
             }
         }
-        client.onClosed = { [weak self] reason in
+        client.onClosed = { [weak self, weak client] reason in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, let client, self.socket === client else { return }
                 self.status = "Disconnected"
                 self.awaitingRaidInit = false
                 self.connectionStatus = nil
                 self.appendLog(reason)
                 if self.autoReturnOnEnd, self.ended == false {
                     self.ended = true
-                    self.scheduleAutoReturn(reason: "disconnect")
+                    if self.localPlayerDied {
+                        self.beginDeathExit()
+                    } else {
+                        self.scheduleAutoReturn(reason: "disconnect")
+                    }
                 }
             }
         }
@@ -297,6 +316,7 @@ final class RaidSession: ObservableObject {
 
     func shutdown() {
         cancelAutoReturn()
+        cancelDeathExit()
         displayLink?.invalidate()
         displayLink = nil
         stopLive()
@@ -306,6 +326,7 @@ final class RaidSession: ObservableObject {
     /// D-pad axes: `padX > 0` is Right, `padY > 0` is Up.
     /// Camera-orbit mode uses these to move the camera; otherwise they steer the player.
     func setPadMove(padX: Double, padY: Double) {
+        if deathExitPending { return }
         self.padX = padX
         self.padY = padY
         if cameraOrbitActive || controlsIdle {
@@ -317,6 +338,7 @@ final class RaidSession: ObservableObject {
     /// `padX > 0` turns right, `padY > 0` walks forward, `strafe > 0` strafes right.
     /// Always steers the player, even while the pad is in camera-orbit mode.
     func setMacKeyboardMove(padX: Double, padY: Double, strafe: Double) {
+        if deathExitPending { return }
         keyPadX = RaidMath.clamp(padX, min: -1, max: 1)
         keyPadY = RaidMath.clamp(padY, min: -1, max: 1)
         keyStrafe = RaidMath.clamp(strafe, min: -1, max: 1)
@@ -332,6 +354,7 @@ final class RaidSession: ObservableObject {
 
     /// Press-and-hold strafe. `strafe > 0` is Right. Does not change facing.
     func setStrafe(_ strafe: Double) {
+        if deathExitPending { return }
         self.strafe = RaidMath.clamp(strafe, min: -1, max: 1)
         applyControls(dt: 0)
     }
@@ -497,6 +520,7 @@ final class RaidSession: ObservableObject {
     }
 
     func tapEntity(_ id: String) {
+        if deathExitPending { return }
         if mode == .sandbox {
             sandbox?.tap(entityId: id, now: Date().timeIntervalSince1970)
             pullSandbox()
@@ -522,6 +546,7 @@ final class RaidSession: ObservableObject {
     }
 
     func hotButton(_ name: String) {
+        if deathExitPending { return }
         if mode == .sandbox {
             sandbox?.hotButton(name, now: Date().timeIntervalSince1970)
             pullSandbox()
@@ -567,6 +592,7 @@ final class RaidSession: ObservableObject {
 
     /// Hot buttons, the action menu, and the typed line all land here.
     func command(_ raw: String) {
+        if deathExitPending { return }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.isEmpty == false else { return }
         if mode == .sandbox {
@@ -588,6 +614,111 @@ final class RaidSession: ObservableObject {
     func dismiss() {
         shutdown()
         onDismiss?()
+    }
+
+    // MARK: - Death exit delay
+
+    /// Holds the raid view after the local player's death until the death
+    /// animation has finished plus one second (at most six seconds), then
+    /// returns to chat. The socket is already closed; only the visuals stay.
+    private func beginDeathExit() {
+        guard deathExitPending == false else { return }
+        cancelAutoReturn()
+        deathExitPending = true
+        deathExitStartedAt = Date().timeIntervalSince1970
+        ended = true
+        freezeInputForDeath()
+        keepLocalBodyForDeath()
+        showDeathBannerIfNeeded()
+        stopLive()
+        scheduleDeathExit()
+        // The model starts its death clip on the next rendered frame; re-time once it is known.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, self.deathExitPending else { return }
+            self.scheduleDeathExit()
+        }
+    }
+
+    private func scheduleDeathExit() {
+        guard deathExitPending, let started = deathExitStartedAt else { return }
+        let progress = deathClipProgressProvider?()
+        let delay = RaidDeathExit.delay(clipDuration: progress?.duration, elapsed: progress?.elapsed ?? 0)
+        let elapsedSinceDeath = max(0, Date().timeIntervalSince1970 - started)
+        // Never stay longer than the cap measured from the death itself.
+        let target = min(elapsedSinceDeath + delay, RaidDeathExit.maximumDelay)
+        if deathExitTask != nil, target <= deathExitScheduledDelay + 0.05 {
+            return
+        }
+        deathExitTask?.cancel()
+        deathExitScheduledDelay = target
+        let wait = max(0, target - elapsedSinceDeath)
+        deathExitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard Task.isCancelled == false, let self, self.deathExitPending else { return }
+            self.deathExitPending = false
+            self.deathExitTask = nil
+            self.dismiss()
+        }
+    }
+
+    private func cancelDeathExit() {
+        deathExitTask?.cancel()
+        deathExitTask = nil
+        deathExitPending = false
+        deathExitStartedAt = nil
+        deathExitScheduledDelay = 0
+    }
+
+    private func freezeInputForDeath() {
+        padX = 0
+        padY = 0
+        strafe = 0
+        keyPadX = 0
+        keyPadY = 0
+        keyStrafe = 0
+        setMove(dx: 0, dz: 0)
+    }
+
+    /// Puts the local body back in the scene as a dead player when the server
+    /// already removed it (a death while others still live replaces it with a
+    /// corpse), so the death animation plays on the local model.
+    private func keepLocalBodyForDeath() {
+        let selfId = world.selfId
+        guard selfId.isEmpty == false else { return }
+        if var player = world.selfPlayer {
+            if player.isDead == false || player.animState != .death {
+                player.flags.append(RaidFlag.dead)
+                player.animState = .death
+                world.replace(player)
+            }
+            lastSelfSnapshot = player
+            return
+        }
+        guard var body = lastSelfSnapshot else { return }
+        if body.flags.contains(RaidFlag.dead) == false {
+            body.flags.append(RaidFlag.dead)
+        }
+        body.animState = .death
+        let corpseId = "corpse-" + selfId
+        world.entities.removeAll { $0.id == corpseId }
+        world.entities.append(body)
+        lastSelfSnapshot = body
+    }
+
+    private func noteLocalDeathIfNeeded() {
+        guard mode == .live, let player = world.selfPlayer else { return }
+        if player.isDead || player.animState == .death {
+            localPlayerDied = true
+        }
+    }
+
+    /// Shows the red banner once for this death, unless the raid log already did.
+    private func showDeathBannerIfNeeded() {
+        guard deathBannerShownInRaid == false else { return }
+        deathBannerShownInRaid = true
+        _ = RaidBannerLedger.shared.raidShows("Sorry, you are dead.")
+        deathBannerID += 1
     }
 
     private func scheduleAutoReturn(reason: String) {
@@ -672,6 +803,11 @@ final class RaidSession: ObservableObject {
             connectionStatus = nil
             appendLog("Raid ended (\(message.reason)).")
             logStore.clear(owner: logOwner)
+            noteLocalDeathIfNeeded()
+            if localPlayerDied, mode == .live {
+                beginDeathExit()
+                return
+            }
             stopLive()
             scheduleAutoReturn(reason: message.reason)
         case .pong:
@@ -729,6 +865,18 @@ final class RaidSession: ObservableObject {
             }
         }
         world.entities = next
+        if mode == .live {
+            if let player = world.selfPlayer {
+                lastSelfSnapshot = player
+                if player.isDead || player.animState == .death { localPlayerDied = true }
+            } else if world.entities.contains(where: { $0.id == "corpse-" + world.selfId }) {
+                // A dead player who is removed while others live leaves their own corpse behind.
+                localPlayerDied = true
+            }
+            if deathExitPending {
+                keepLocalBodyForDeath()
+            }
+        }
         if let targeted = world.targetedId, world.entity(id: targeted) == nil {
             world.targetedId = nil
         }
@@ -830,7 +978,13 @@ final class RaidSession: ObservableObject {
             appendLog("A player turns to stone.")
         case "reconnect":
             appendLog("A player reconnects.")
-        case "death", "boss_down", "loot", "pickup", "use":
+        case "death":
+            // The raid service names the fallen entity; the local player's death
+            // holds the raid view open when the raid ends right after.
+            if mode == .live, let id = event.entityId, id == world.selfId {
+                localPlayerDied = true
+            }
+        case "boss_down", "loot", "pickup", "use":
             // Neo-Nilgiri relays the real death, loot, pickup, and use messages verbatim.
             break
         default:
@@ -960,8 +1114,16 @@ final class RaidSession: ObservableObject {
     private func noteBanners(_ parts: [String]) {
         var awards: [String] = []
         for part in parts {
+            if mode == .live, RaidDeathExit.isLocalDeathLine(part) {
+                localPlayerDied = true
+            }
             for banner in RaidBannerLedger.shared.raidShows(part) {
                 if banner == "YOU ARE DEAD!" {
+                    if deathExitPending, deathBannerShownInRaid {
+                        // Already shown when the death exit began.
+                        continue
+                    }
+                    deathBannerShownInRaid = true
                     deathBannerID += 1
                 } else {
                     awards.append(banner)
@@ -998,6 +1160,10 @@ final class RaidSession: ObservableObject {
 
     func receiveInboundForTesting(_ inbound: RaidInbound) {
         handle(inbound)
+    }
+
+    func useLiveModeForTesting() {
+        mode = .live
     }
 }
 
