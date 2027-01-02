@@ -787,6 +787,10 @@ final class RaidSession: ObservableObject {
                 logStore.markInitialized(logOwner)
                 appendLog("Raid started.")
             }
+            if let player = world.selfPlayer {
+                lastSelfSnapshot = player
+                if player.isDead || player.animState == .death { localPlayerDied = true }
+            }
         case .stateTick(let message):
             world.tick = message.tick
             mergeTick(message.entities.map { $0.asEntity() }, now: Date().timeIntervalSince1970)
